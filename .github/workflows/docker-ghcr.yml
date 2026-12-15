@@ -14,7 +14,10 @@ on:
       version:
         type: string
         required: true
-
+  push:
+    branches: [main]
+  workflow_dispatch:
+  
 env:
   REGISTRY: ghcr.io
   # github.repository 自动小写化，得到 ghcr.io/yreidev/workbuddy2api-panel
