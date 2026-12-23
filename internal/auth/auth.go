@@ -670,24 +670,42 @@ func LoadDirReport(dir string) (LoadReport, error) {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return LoadReport{}, err
 	}
-	var files []string
+	type authFile struct {
+		path string
+		mod  time.Time
+		err  error
+	}
+	items := make([]authFile, 0, len(entries))
 	for _, e := range entries {
 		if ok, _ := filepath.Match("workbuddy*.json", e.Name()); ok && !e.IsDir() {
-			files = append(files, filepath.Join(dir, e.Name()))
+			items = append(items, authFile{path: filepath.Join(dir, e.Name())})
 		}
 	}
-	report := LoadReport{Files: len(files)}
+	report := LoadReport{Files: len(items)}
 	// 按 mtime 升序：同一个号的轮转备份并存时（客户端会写 <name>.<ts>.<pid>.<uuid>.info），
 	// 池里「后载入者胜出」才等于「最新凭证胜出」。不排序的话 glob 顺序（字典序）可能让
 	// 陈旧备份胜出——那账号在面板上表现为 token 失效。取不到 mtime 的文件排最前（先被覆盖）。
-	sort.SliceStable(files, func(i, j int) bool {
-		fi, erri := storage.Stat(files[i])
-		fj, errj := storage.Stat(files[j])
-		if erri != nil || errj != nil {
-			return erri != nil && errj == nil
+	// mtime 预先查一次再排序：PostgreSQL 下 Stat 是一次 SQL round-trip，放比较器里会变成
+	// O(N log N) 次查询。
+	for i := range items {
+		fi, err := storage.Stat(items[i].path)
+		if err != nil {
+			items[i].err = err
+			continue
 		}
-		return fi.ModTime().Before(fj.ModTime())
+		items[i].mod = fi.ModTime()
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		erri, errj := items[i].err != nil, items[j].err != nil
+		if erri || errj {
+			return erri && !errj
+		}
+		return items[i].mod.Before(items[j].mod)
 	})
+	files := make([]string, 0, len(items))
+	for _, it := range items {
+		files = append(files, it.path)
+	}
 	// seenUID 重复 UID 检测：同一个号的**个人版与企业版 uid 完全相同**（企业版只是
 	// type→ultimate + 多一个 enterpriseId，实测如此），两份凭证在池里只有一个槽位，
 	// 后载入者胜出。这里打 WARN 并点出两个文件与各自 enterpriseId——否则用户只看到
