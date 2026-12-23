@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -24,6 +23,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 )
 
 const (
@@ -521,7 +522,7 @@ type archiveFile struct {
 // listArchiveFiles 列出 requests-*.jsonl，**新日期在前**（同日内 mtime 新的在前）。
 // 排序语义与 read() 原实现逐字一致：新在前配合「集满即停」与归集的字节预算。
 func listArchiveFiles(dir string) ([]archiveFile, error) {
-	entries, err := os.ReadDir(dir)
+	entries, err := storage.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -588,7 +589,7 @@ func round1(v float64) float64 {
 type archiveWriter struct {
 	cfg       Config
 	ch        chan Event
-	purgeCh   chan chan PurgeResult // 手动清空归档：删文件必须由写循环执行（它是 file/buf 唯一持有者），否则会把在写的文件删成「已删除但仍在写」
+	purgeCh   chan chan PurgeResult
 	stop      chan struct{}
 	done      chan struct{}
 	closeOnce sync.Once
@@ -596,8 +597,7 @@ type archiveWriter struct {
 	lastErrMu sync.Mutex
 	lastErr   string
 
-	file *os.File
-	buf  *bufio.Writer
+	buf  bytes.Buffer
 	path string
 	day  string
 	size int64
@@ -626,7 +626,7 @@ func newArchiveWriter(cfg Config) *archiveWriter {
 		stop:    make(chan struct{}),
 		done:    make(chan struct{}),
 	}
-	if err := os.MkdirAll(cfg.Dir, 0o700); err != nil {
+	if err := storage.MkdirAll(cfg.Dir, 0o700); err != nil {
 		w.setErr(err)
 		w.cfg.Enabled = false
 		close(w.done)
@@ -671,7 +671,6 @@ func (w *archiveWriter) run() {
 					w.writeEvent(e)
 				default:
 					w.flush()
-					w.closeFile()
 					return
 				}
 			}
@@ -690,33 +689,30 @@ func (w *archiveWriter) writeEvent(e Event) {
 		now = time.Now()
 	}
 	day := now.Format("2006-01-02")
-	if w.file == nil || w.day != day {
+	if w.path == "" || w.day != day {
 		if err := w.openFile(now, false); err != nil {
 			w.setErr(err)
 			return
 		}
 	}
-	if w.size > 0 && w.size+int64(len(raw))+1 > w.cfg.FileMaxBytes {
+	buffered := int64(w.buf.Len())
+	if w.size+buffered > 0 && w.size+buffered+int64(len(raw))+1 > w.cfg.FileMaxBytes {
 		if err := w.openFile(now, true); err != nil {
 			w.setErr(err)
 			return
 		}
 	}
-	if _, err := w.buf.Write(raw); err != nil {
-		w.setErr(err)
-		return
+	w.buf.Write(raw)
+	w.buf.WriteByte('\n')
+	if w.buf.Len() >= 64<<10 {
+		w.flush()
 	}
-	if err := w.buf.WriteByte('\n'); err != nil {
-		w.setErr(err)
-		return
-	}
-	w.size += int64(len(raw)) + 1
 }
 
 func (w *archiveWriter) openFile(now time.Time, rotate bool) error {
-	w.closeFile()
+	w.flush()
 	day := now.Format("2006-01-02")
-	if err := os.MkdirAll(w.cfg.Dir, 0o700); err != nil {
+	if err := storage.MkdirAll(w.cfg.Dir, 0o700); err != nil {
 		return err
 	}
 	path := filepath.Join(w.cfg.Dir, "requests-"+day+".jsonl")
@@ -725,25 +721,19 @@ func (w *archiveWriter) openFile(now time.Time, rotate bool) error {
 	} else if latest := latestArchiveForDay(w.cfg.Dir, day); latest != "" {
 		path = filepath.Join(w.cfg.Dir, latest)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return err
+	var size int64
+	if info, err := storage.Stat(path); err == nil {
+		size = info.Size()
 	}
-	info, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return err
-	}
-	w.file = f
-	w.buf = bufio.NewWriterSize(f, 64<<10)
 	w.path = path
 	w.day = day
-	w.size = info.Size()
+	w.size = size
+	w.buf.Reset()
 	return nil
 }
 
 func latestArchiveForDay(dir, day string) string {
-	entries, err := os.ReadDir(dir)
+	entries, err := storage.ReadDir(dir)
 	if err != nil {
 		return ""
 	}
@@ -788,31 +778,21 @@ func nextArchivePath(dir, day string) string {
 }
 
 func fileExists(path string) bool {
-	st, err := os.Stat(path)
+	st, err := storage.Stat(path)
 	return err == nil && !st.IsDir()
 }
 
 func (w *archiveWriter) flush() {
-	if w.buf == nil {
+	if w.buf.Len() == 0 || w.path == "" {
 		return
 	}
-	if err := w.buf.Flush(); err != nil {
+	data := w.buf.Bytes()
+	if err := storage.Append(w.path, data); err != nil {
 		w.setErr(err)
+	} else {
+		w.size += int64(len(data))
 	}
-}
-
-func (w *archiveWriter) closeFile() {
-	if w.buf != nil {
-		_ = w.buf.Flush()
-	}
-	if w.file != nil {
-		_ = w.file.Close()
-	}
-	w.file = nil
-	w.buf = nil
-	w.path = ""
-	w.day = ""
-	w.size = 0
+	w.buf.Reset()
 }
 
 // drain 把写入队列里已入队的事件全部写掉（非阻塞，队列空即返回）。
@@ -853,8 +833,8 @@ func (w *archiveWriter) purgeNow() PurgeResult {
 	// 在删除之后才落盘 —— 文件立刻又出现，清不干净。
 	w.drain()
 	w.flush()
-	w.closeFile()
-	entries, err := os.ReadDir(w.cfg.Dir)
+	w.path, w.day, w.size = "", "", 0
+	entries, err := storage.ReadDir(w.cfg.Dir)
 	if err != nil {
 		return PurgeResult{}
 	}
@@ -865,7 +845,7 @@ func (w *archiveWriter) purgeNow() PurgeResult {
 		}
 		path := filepath.Join(w.cfg.Dir, entry.Name())
 		info, statErr := entry.Info()
-		if err := os.Remove(path); err == nil {
+		if err := storage.Remove(path); err == nil {
 			out.Files++
 			if statErr == nil {
 				out.Bytes += info.Size()
@@ -879,7 +859,7 @@ func (w *archiveWriter) prune() {
 	if !w.enabled() {
 		return
 	}
-	entries, err := os.ReadDir(w.cfg.Dir)
+	entries, err := storage.ReadDir(w.cfg.Dir)
 	if err != nil {
 		w.setErr(err)
 		return
@@ -912,7 +892,7 @@ func (w *archiveWriter) prune() {
 	})
 	for _, it := range items {
 		if it.path != w.path && (it.mtime.Before(cutoff) || total > w.cfg.MaxBytes) {
-			if err := os.Remove(it.path); err == nil {
+			if err := storage.Remove(it.path); err == nil {
 				total -= it.size
 			}
 		}
@@ -1053,7 +1033,7 @@ func nextLine(r *bufio.Reader, max int) (line []byte, tooLong bool, err error) {
 }
 
 func readFile(path string, filter Filter) ([]Event, int, error) {
-	f, err := os.Open(path)
+	f, err := storage.Open(path)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1121,7 +1101,7 @@ func (w *archiveWriter) stats() ArchiveStats {
 	if !s.Enabled {
 		return s
 	}
-	entries, err := os.ReadDir(w.cfg.Dir)
+	entries, err := storage.ReadDir(w.cfg.Dir)
 	if err != nil {
 		s.LastError = err.Error()
 		return s

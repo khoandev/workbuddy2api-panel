@@ -493,6 +493,17 @@ HTTP/HTTPS 使用标准代理传输；`socks5` 在本机解析目标域名，`so
 - 服务器 / 容器部署**不搬凭证目录**：`auth_dir` 默认仍是程序目录 `./auths`（`%APPDATA%` 那套只在 Windows 生效），`auths/` + `data/` 的挂载与备份习惯不变，升级不需要改路径。
 - `login.sh` 默认仍写程序目录 `./auths`，与容器挂载流程一致；若服务端显式设置了 `auth_dir`（包括 Windows 桌面默认目录），给 `login.sh` 设同一个 `WB2A_AUTH_DIR` 指向**容器内实际路径**，不要直接写宿主 `$APPDATA` / `$XDG_CONFIG_HOME` 路径。备份 / 迁移也按实际 `auth_dir` 与 `state_file` 目录进行。
 
+## 🗄️ PostgreSQL 存储（可选）
+
+设置环境变量 `WB2A_POSTGRES_URI`（例如 `postgres://user:pass@host:5432/db?sslmode=require`）后，服务端把自身状态读写到 PostgreSQL；不设置时行为与本地文件完全一致。不需要修改 `config.json` 或 `config.example.json`。
+
+- 存入 PostgreSQL：config（含 `.bak` / `.bad-*`）、`auth_dir` 下的账号文件与备份、`state_file` 同目录的状态文件、`task-history/`、`request-logs/`、`panel-logs/`、`admin.audit_file`。表在启动时自动创建（`wb2api_objects` / `wb2api_chunks` / `wb2api_dirs` / `wb2api_meta`），遵循连接串的 `search_path`。
+- 仍留在本机磁盘：`prompt.file`、`upstream.device_token_file`、`output_probes.json`、`dump_dir`、`WB2API_CAPTURE_DIR`、二进制与更新临时文件、导出 ZIP 临时文件，以及 `cmd/login` / `cmd/credit` / `cmd/signin` / `cmd/trial` 各 CLI（这些 CLI 不支持 PostgreSQL，请用面板登录/导入）。
+- 首次切换到 PostgreSQL 时，如果数据库还没有 config 且本地存在 `config.json`，会把本地的 config、账号、状态文件与日志一次性复制进数据库（通过 `wb2api_meta.local_import_v1` 标记，已有对象不覆盖，本地文件不改不删）。确认数据无误后可自行删除本地文件；之后重启会从数据库恢复。数据库已有 config 时不会导入本地文件。
+- 连接失败或 URI 无效会直接启动失败，不回退到本地磁盘；日志与面板不会输出 URI、主机或密码。面板中的配置路径显示为 `postgres:config.json`。
+- 同一数据库只支持一个服务端实例运行；账号池、排程与登录会话仍是进程内状态。
+- 设置 `WB2A_TEST_POSTGRES_URI` 可运行 `internal/storage` 与 `cmd/server` 的 PostgreSQL 测试（每个测试使用独立随机 schema 并在结束时删除）。
+
 ## 🪟 Windows 常驻运行（开机自启 + 崩溃重启）
 
 二进制**不自带守护**：进程退出后不会自己回来，也没有内置服务（SCM）模式。把面板当本地网关用时（上游客户端写死 `127.0.0.1:<端口>`），进程不在等于该 provider 整体不可用——客户端立刻拿到 `connection refused`，不会重试。所以「开机自启 + 退出即重启」得由系统侧提供，下面两种任选一种。

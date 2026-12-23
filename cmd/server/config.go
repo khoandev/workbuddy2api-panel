@@ -23,6 +23,7 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/prompt"
 	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
 	"github.com/misakano7545/workbuddy2api-panel/internal/server"
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 )
 
@@ -844,7 +845,7 @@ var authDirDesktopGOOS = runtime.GOOS
 
 // defaultAuthDir 桌面（Windows）把账号文件平铺进统一根目录；其余平台保持 ./auths。
 func defaultAuthDir() string {
-	if authDirDesktopGOOS != "windows" {
+	if storage.IsPostgres() || authDirDesktopGOOS != "windows" {
 		return legacyDefaultAuthDir
 	}
 	if dir := workbuddyConfigDir(); dir != "" {
@@ -935,7 +936,7 @@ func migrateAuthFiles(src, dst string) authMigration {
 // 「移除的账号过一会自己复活」。迁移的语义是「升级时搬一次家」，不是「每次启动都
 // 拿旧目录补齐」，因此成功后落一个标记，之后一律跳过。
 func migrateLegacyAuths(dst string) authMigration {
-	if os.Getenv("WB2A_NO_AUTH_MIGRATION") != "" {
+	if storage.IsPostgres() || os.Getenv("WB2A_NO_AUTH_MIGRATION") != "" {
 		return authMigration{}
 	}
 	if dst == "" {
@@ -971,7 +972,7 @@ const legacyMigrationMarker = ".legacy-auths-migrated"
 // 显式配置或 WB2A_AUTH_DIR 覆盖的值一律不动。迁移失败时保持原 AuthDir，
 // 避免旧目录里的账号因为新目录不可写而整池消失。
 func applyAuthDirDefault(c *Config) {
-	if os.Getenv("WB2A_AUTH_DIR") != "" {
+	if storage.IsPostgres() || os.Getenv("WB2A_AUTH_DIR") != "" {
 		return
 	}
 	if authDirDesktopGOOS != "windows" {
@@ -1145,14 +1146,14 @@ func Load(path string) (*Config, error) {
 	if path != "" {
 		// 目录检查：Docker bind mount 在宿主机文件缺失时会静默创建同名目录，
 		// 直接 ReadFile 会报 "Incorrect function" 之类晦涩错误，这里给出可操作提示。
-		if st, statErr := os.Stat(path); statErr == nil && st.IsDir() {
+		if st, statErr := storage.Stat(path); statErr == nil && st.IsDir() {
 			return nil, fmt.Errorf("config %s 是目录而非文件——"+
 				"Docker 部署时若宿主机缺少 config.json，bind mount 会创建同名目录。"+
 				"请先 `cp config.example.json config.json` 或删除该目录（程序会自动生成配置）", path)
 		}
 		// safefile：正文坏（掉电留下全 0 / 半截）时回退 config.json.bak，
 		// 两边都坏才报错——不再让「配置损坏」直接变成起不来。
-		raw, err := safefile.Read(path, nil)
+		raw, err := storage.ReadSafe(path, nil)
 		if err != nil {
 			return nil, fmt.Errorf("read config: %w", err)
 		}
@@ -1161,7 +1162,9 @@ func Load(path string) (*Config, error) {
 		}
 	}
 	applyEnv(c)
-	applyAuthDirDefault(c)
+	if !storage.IsPostgres() {
+		applyAuthDirDefault(c)
+	}
 	if err := c.normalize(); err != nil {
 		return nil, err
 	}
@@ -1180,7 +1183,7 @@ func FillMissingConfigKeys(path string) ([]string, error) {
 	if path == "" {
 		return nil, nil
 	}
-	raw, err := safefile.Read(path, nil)
+	raw, err := storage.ReadSafe(path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1204,7 +1207,7 @@ func FillMissingConfigKeys(path string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("marshal config: %w", err)
 	}
-	if err := safefile.WriteKeep(path, out, 0o600); err != nil {
+	if err := storage.WriteKeep(path, out, 0o600); err != nil {
 		return nil, fmt.Errorf("write config: %w", err)
 	}
 	return added, nil
@@ -1252,7 +1255,7 @@ func mergeMissingKeys(dst, def map[string]any, prefix string) []string {
 
 // ParseConfigInto 把 JSON 覆盖到 c 上并 normalize（不做 env、不读文件）。
 // 面板保存配置走这条路径：与 Load 完全同一套解析/校验逻辑，避免两处漂移。
-// UTF-8 BOM 在这里剥（saveConfig 用 os.ReadFile 直读，不过 safefile.Read）。
+// UTF-8 BOM 在这里剥（saveConfig reads through storage.ReadFile without JSON validation）。
 func ParseConfigInto(raw []byte, c *Config) (*Config, error) {
 	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	if err := json.Unmarshal(raw, c); err != nil {
@@ -1281,24 +1284,21 @@ func WriteDefault(path string) (string, error) {
 	key := "sk-" + base64.RawURLEncoding.EncodeToString(raw)
 	c := Default()
 	c.APIKey = key
-	migrateLegacyAuths(c.AuthDir) // 删掉旧 config 后重建也别把老账号丢在程序目录
-	_ = c.normalize()             // Default() 全合法，normalize 仅补齐 header/idle 超时的展示值
+	if !storage.IsPostgres() {
+		migrateLegacyAuths(c.AuthDir) // 删掉旧 config 后重建也别把老账号丢在程序目录
+	}
+	_ = c.normalize() // Default() 全合法，normalize 仅补齐 header/idle 超时的展示值
 	out, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return "", fmt.Errorf("marshal config: %w", err)
 	}
 	if dir := filepath.Dir(path); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := storage.MkdirAll(dir, 0o755); err != nil {
 			return "", fmt.Errorf("mkdir config dir: %w", err)
 		}
 	}
-	// O_EXCL 原子拒绝覆盖：即使调用方漏判"不存在"，也绝不悄悄改写用户已有配置。
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return "", fmt.Errorf("write config: %w", err)
-	}
-	defer f.Close()
-	if _, err := f.Write(out); err != nil {
+	// O_EXCL semantics: never overwrite an existing config even if the caller missed the check.
+	if err := storage.WriteExclusive(path, out, 0o600); err != nil {
 		return "", fmt.Errorf("write config: %w", err)
 	}
 	return key, nil

@@ -23,7 +23,7 @@ import (
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/cst"
-	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 )
 
@@ -156,7 +156,7 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 	// 放在循环外建一次：目录是进程级前置条件，逐个账号重复 MkdirAll 既无意义，
 	// 也会在部分账号失败时给出误导性错误。预览不建任何东西。
 	if !dryRun {
-		if err := os.MkdirAll(p.cfg.AuthDir, 0o755); err != nil {
+		if err := storage.MkdirAll(p.cfg.AuthDir, 0o755); err != nil {
 			writeErr(w, http.StatusInternalServerError, "mkdir auth dir: "+err.Error())
 			return
 		}
@@ -1189,8 +1189,11 @@ type transferBackupItem struct {
 // transferBackupRoot 默认与 auth_dir 同级。auth_dir 是相对路径（parent="."）、
 // 或直接挂在根上（parent="/"）时，同级目录会落到工作目录 / 根目录，退回
 // auth_dir 内的隐藏目录；LoadDir 只扫顶层 *.json，不会把子目录当账号。
-func (p *Panel) transferBackupRoot() string {
-	dir := filepath.Clean(p.cfg.AuthDir)
+func (p *Panel) transferBackupRoot() string { return TransferBackupRoot(p.cfg.AuthDir) }
+
+// TransferBackupRoot returns the account transfer backup directory for authDir.
+func TransferBackupRoot(authDir string) string {
+	dir := filepath.Clean(authDir)
 	parent := filepath.Dir(dir)
 	if dir == "" || dir == "." || dir == string(filepath.Separator) || parent == "." || parent == dir || parent == string(filepath.Separator) {
 		return filepath.Join(dir, ".transfer-backups")
@@ -1220,7 +1223,7 @@ func (p *Panel) createTransferBackup(op string, items []transferBackupItem) (*tr
 		return nil, fmt.Errorf("没有需要备份的账号")
 	}
 	root := p.transferBackupRoot()
-	if err := os.MkdirAll(root, 0o700); err != nil {
+	if err := storage.MkdirAll(root, 0o700); err != nil {
 		return nil, err
 	}
 	var rnd [4]byte
@@ -1229,10 +1232,10 @@ func (p *Panel) createTransferBackup(op string, items []transferBackupItem) (*tr
 	}
 	id := cst.Now().Format("20060102-150405") + "-" + hex.EncodeToString(rnd[:])
 	dir := filepath.Join(root, id)
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	if err := storage.Mkdir(dir, 0o700); err != nil {
 		return nil, err
 	}
-	cleanup := func() { _ = os.RemoveAll(dir) }
+	cleanup := func() { _ = storage.RemoveAll(dir) }
 
 	m := &transferBackupManifest{
 		SchemaVersion: 1, ID: id, CreatedAt: cst.Now().Format(time.RFC3339), Operation: op,
@@ -1248,12 +1251,12 @@ func (p *Panel) createTransferBackup(op string, items []transferBackupItem) (*tr
 			DisabledReason: it.DisabledReason, Group: it.Group, Remark: it.Remark,
 		}
 		src := filepath.Join(p.cfg.AuthDir, it.File)
-		raw, err := os.ReadFile(src)
+		raw, err := storage.ReadFile(src)
 		switch {
 		case err == nil:
 			be.Existed = true
 			be.Backup = fmt.Sprintf("%03d.bin", i)
-			if err := safefile.Write(filepath.Join(dir, be.Backup), raw, 0o600); err != nil {
+			if err := storage.WriteFile(filepath.Join(dir, be.Backup), raw, 0o600); err != nil {
 				cleanup()
 				return nil, fmt.Errorf("uid=%s: 备份凭据失败: %w", it.UID, err)
 			}
@@ -1262,7 +1265,7 @@ func (p *Panel) createTransferBackup(op string, items []transferBackupItem) (*tr
 		default:
 			// 同路径被目录占着（杂项 / 损坏的部署）时没有凭据可备份，
 			// 按「不存在」处理；其它读错误（权限等）仍然中止整批。
-			if fi, statErr := os.Stat(src); statErr == nil && fi.IsDir() {
+			if fi, statErr := storage.Stat(src); statErr == nil && fi.IsDir() {
 				break
 			}
 			cleanup()
@@ -1275,7 +1278,7 @@ func (p *Panel) createTransferBackup(op string, items []transferBackupItem) (*tr
 		cleanup()
 		return nil, err
 	}
-	if err := safefile.Write(filepath.Join(dir, "manifest.json"), body, 0o600); err != nil {
+	if err := storage.WriteFile(filepath.Join(dir, "manifest.json"), body, 0o600); err != nil {
 		cleanup()
 		return nil, err
 	}
@@ -1289,7 +1292,7 @@ func (p *Panel) loadTransferBackup(id string) (*transferBackupManifest, string, 
 		return nil, "", fmt.Errorf("invalid backup_id")
 	}
 	dir := filepath.Join(p.transferBackupRoot(), id)
-	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	raw, err := storage.ReadFile(filepath.Join(dir, "manifest.json"))
 	if err != nil {
 		return nil, "", err
 	}
@@ -1315,7 +1318,7 @@ func (p *Panel) transferBackups(w http.ResponseWriter, r *http.Request) {
 		RolledBack bool   `json:"rolled_back"`
 	}
 	rows := make([]row, 0, transferBackupListMax)
-	ents, err := os.ReadDir(p.transferBackupRoot())
+	ents, err := storage.ReadDir(p.transferBackupRoot())
 	if err != nil && !os.IsNotExist(err) {
 		writeErr(w, http.StatusInternalServerError, "读取备份目录失败："+err.Error())
 		return
@@ -1386,7 +1389,7 @@ func (p *Panel) transferRollback(w http.ResponseWriter, r *http.Request) {
 			if a := p.cfg.Pool.Remove(e.UID); a != nil && a.FilePath != "" {
 				target = a.FilePath
 			}
-			if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+			if err := storage.Remove(target); err != nil && !os.IsNotExist(err) {
 				errs = append(errs, fmt.Sprintf("%s: 删除凭据失败: %v", e.UID, err))
 				continue
 			}
@@ -1397,12 +1400,12 @@ func (p *Panel) transferRollback(w http.ResponseWriter, r *http.Request) {
 			errs = append(errs, fmt.Sprintf("%s: 备份文件名不合法", e.UID))
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(dir, e.Backup))
+		raw, err := storage.ReadFile(filepath.Join(dir, e.Backup))
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("%s: 读取备份失败: %v", e.UID, err))
 			continue
 		}
-		if err := safefile.Write(target, raw, 0o600); err != nil {
+		if err := storage.WriteFile(target, raw, 0o600); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: 还原凭据失败: %v", e.UID, err))
 			continue
 		}
@@ -1445,7 +1448,7 @@ func (p *Panel) transferRollback(w http.ResponseWriter, r *http.Request) {
 	markWarn := ""
 	if body, err := json.MarshalIndent(m, "", "  "); err != nil {
 		markWarn = fmt.Sprintf("已回滚，但回滚标记序列化失败: %v", err)
-	} else if err := safefile.Write(filepath.Join(dir, "manifest.json"), body, 0o600); err != nil {
+	} else if err := storage.WriteFile(filepath.Join(dir, "manifest.json"), body, 0o600); err != nil {
 		markWarn = fmt.Sprintf("已回滚，但回滚标记落盘失败（重试会覆盖新凭据，请先修好磁盘再动）: %v", err)
 	}
 	if markWarn != "" {

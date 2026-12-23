@@ -5,10 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
-	"path/filepath"
 
-	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 )
 
 // policyVersion 是策略文件格式版本。加字段不用升版本（读到零值即「未设置」），
@@ -32,7 +30,7 @@ func LoadPolicy(path string) (Policy, error) {
 		return DefaultPolicy(), nil
 	}
 	// safefile.Read：正文坏时回退 .bak，不把唯一策略当默认覆盖。
-	b, err := safefile.Read(path, nil)
+	b, err := storage.ReadSafe(path, nil)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return DefaultPolicy(), nil
@@ -68,11 +66,6 @@ func SavePolicy(path string, p Policy) error {
 	if err := Validate(p); err != nil {
 		return err
 	}
-	if dir := filepath.Dir(path); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return fmt.Errorf("创建策略目录 %s: %w", dir, err)
-		}
-	}
 	b, err := json.MarshalIndent(policyFile{Version: policyVersion, Policy: p}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("序列化模型限流映射策略: %w", err)
@@ -80,7 +73,7 @@ func SavePolicy(path string, p Policy) error {
 	b = append(b, ' ')
 	// 0o600：策略里含运营的预算口径，不是秘密但也不必外泄。
 	// safefile.WriteKeep：唯一临时名 + fsync + 留 .bak（并发保存不再共用 path+".tmp"）。
-	if err := safefile.WriteKeep(path, b, 0o600); err != nil {
+	if err := storage.WriteKeep(path, b, 0o600); err != nil {
 		return fmt.Errorf("替换策略文件 %s: %w", path, err)
 	}
 	return nil

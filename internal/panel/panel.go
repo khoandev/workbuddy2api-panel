@@ -36,6 +36,7 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/ratelimit"
 	"github.com/misakano7545/workbuddy2api-panel/internal/reqlog"
 	"github.com/misakano7545/workbuddy2api-panel/internal/scheduler"
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 	"github.com/misakano7545/workbuddy2api-panel/internal/taskhist"
 	"github.com/misakano7545/workbuddy2api-panel/internal/updater"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
@@ -1513,7 +1514,7 @@ func (p *Panel) accountRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	fileMsg := ""
 	if a.FilePath != "" {
-		if err := os.Remove(a.FilePath); err != nil && !os.IsNotExist(err) {
+		if err := storage.Remove(a.FilePath); err != nil && !os.IsNotExist(err) {
 			fileMsg = err.Error()
 		}
 	}

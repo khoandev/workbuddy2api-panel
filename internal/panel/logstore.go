@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/cst"
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 )
 
 const (
@@ -52,7 +53,7 @@ type LogStore struct {
 	dir           string
 	retentionDays int
 	maxBytes      int64
-	file          *os.File
+	path          string // 当前写入的日志文件逻辑路径
 	day           string // 当前文件对应的自然日（CST，与切天口径一致）
 	written       int64  // 当前文件已写字节（上限判定用）
 	err           string // 最近一次写盘失败原因（面板可提示）
@@ -70,7 +71,7 @@ func NewLogStore(dir string, retentionDays, maxMB int) *LogStore {
 	if maxMB <= 0 {
 		maxMB = logStoreDefaultMaxMB
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := storage.MkdirAll(dir, 0o700); err != nil {
 		return nil
 	}
 	s := &LogStore{dir: dir, retentionDays: retentionDays, maxBytes: int64(maxMB) << 20}
@@ -113,88 +114,89 @@ func (s *LogStore) Append(e LogEntry) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	day := e.TS.In(cst.Loc).Format("2006-01-02")
-	needRotate := s.file == nil || day != s.day
-	// 单文件超上限：同一天内换个序号文件继续写，而不是覆盖（否则当天日志只剩一半）。
-	// 只在「跨天」或「已经超限」时轮转；上限是软约束，避免逐行 stat。
-	if !needRotate && s.maxBytes > 0 && s.written >= s.maxBytes {
-		needRotate = true
-	}
-	if needRotate {
-		s.rotateLocked(day)
-		if s.file == nil {
-			return
-		}
-	}
-	line, err := json.Marshal(e)
-	if err != nil {
-		s.err = err.Error()
-		return
-	}
-	line = append(line, '\n')
-	n, err := s.file.Write(line) // 一行一次 write，见文件头
-	s.written += int64(n)
-	if err != nil {
-		s.err = err.Error()
-		return
-	}
-	s.err = ""
+	s.appendLocked([]LogEntry{e})
 }
 
-// rotateLocked 关闭当前文件并打开新的一天（fileName 带序号避让超限轮转）。
-// 调用方必须持 s.mu。
+// AppendBatch 在同一把锁下追加多行，同一文件的连续行合并成一次 storage.Append。
+func (s *LogStore) AppendBatch(entries []LogEntry) {
+	if s == nil || len(entries) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.appendLocked(entries)
+}
+
+func (s *LogStore) appendLocked(entries []LogEntry) {
+	var buf []byte
+	flush := func() {
+		if len(buf) == 0 || s.path == "" {
+			return
+		}
+		if err := storage.Append(s.path, buf); err != nil {
+			s.err = err.Error()
+		} else {
+			s.written += int64(len(buf))
+			s.err = ""
+		}
+		buf = buf[:0]
+	}
+	for _, e := range entries {
+		if strings.TrimSpace(e.Text) == "" {
+			continue
+		}
+		line, err := json.Marshal(e)
+		if err != nil {
+			s.err = err.Error()
+			continue
+		}
+		line = append(line, '\n')
+		day := e.TS.In(cst.Loc).Format("2006-01-02")
+		needRotate := s.path == "" || day != s.day
+		// 单文件超上限：同一天内换个序号文件继续写，而不是覆盖（否则当天日志只剩一半）。
+		// 只在「跨天」或「已经超限」时轮转；上限是软约束，避免逐行 stat。
+		if !needRotate && s.maxBytes > 0 && s.written+int64(len(buf)) >= s.maxBytes {
+			needRotate = true
+		}
+		if needRotate {
+			flush()
+			s.rotateLocked(day)
+		}
+		buf = append(buf, line...)
+	}
+	flush()
+}
+
+// rotateLocked 选择当前应写入的文件（超限时带序号避让）。调用方必须持 s.mu。
 func (s *LogStore) rotateLocked(day string) {
-	s.closeLocked()
 	path := s.pathForDay(day)
 	// 同一天里因为超限轮转出来的后续文件：panel-<day>.2.jsonl、.3.jsonl …
 	if s.day == day {
 		for i := 2; i < 100; i++ {
 			candidate := filepath.Join(s.dir, fmt.Sprintf("panel-%s.%d.%s", day, i, logStoreExt))
-			if _, statErr := os.Stat(candidate); os.IsNotExist(statErr) {
+			if _, statErr := storage.Stat(candidate); os.IsNotExist(statErr) {
 				path = candidate
 				break
 			}
 		}
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		s.err = err.Error()
-		s.day = ""
-		return
-	}
 	// 续写已有文件时把既有大小算进上限，否则重启后同一天的文件会长到两倍。
-	if info, statErr := f.Stat(); statErr == nil {
-		s.written = info.Size()
-	} else {
-		s.written = 0
+	var written int64
+	if info, statErr := storage.Stat(path); statErr == nil {
+		written = info.Size()
 	}
-	s.file = f
+	s.path = path
 	s.day = day
+	s.written = written
 }
 
-// closeLocked 关闭当前文件。调用方必须持 s.mu。
-func (s *LogStore) closeLocked() {
-	if s.file != nil {
-		_ = s.file.Close()
-		s.file = nil
-	}
-}
-
-// Close 关闭当前文件（进程退出时，在 Ring.Flush 之后调用）。
-func (s *LogStore) Close() error {
-	if s == nil {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.closeLocked()
-	return nil
-}
+// Close 保留接口语义（进程退出时，在 Ring.Flush 之后调用）。
+// 写入不再持有常驻句柄，无需关闭任何资源。
+func (s *LogStore) Close() error { return nil }
 
 // files 返回目录内的日志文件，按文件名（即日期）升序。
 func (s *LogStore) files() []string {
-	entries, err := os.ReadDir(s.dir)
+	entries, err := storage.ReadDir(s.dir)
 	if err != nil {
 		return nil
 	}
@@ -250,7 +252,7 @@ func (s *LogStore) Backfill(limit int) []LogEntry {
 
 // readLogFile 读一个 JSONL 文件，跳过坏行。
 func readLogFile(path string) []LogEntry {
-	f, err := os.Open(path)
+	f, err := storage.Open(path)
 	if err != nil {
 		return nil
 	}
@@ -309,7 +311,7 @@ func (s *LogStore) Export(w *os.File, from, to time.Time) (int, error) {
 
 // copyFilteredToZip 把一个日志文件里落在区间内的行写进 zip。
 func copyFilteredToZip(zw *zip.Writer, path, name string, from, to time.Time) error {
-	src, err := os.Open(path)
+	src, err := storage.Open(path)
 	if err != nil {
 		return nil // 单个文件读不了不拖累整体导出
 	}
@@ -356,6 +358,6 @@ func (s *LogStore) cleanup() {
 		if day == "" || day >= cutoff {
 			continue
 		}
-		_ = os.Remove(path)
+		_ = storage.Remove(path)
 	}
 }

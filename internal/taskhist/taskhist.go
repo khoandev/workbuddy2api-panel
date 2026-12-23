@@ -18,10 +18,12 @@ package taskhist
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"os"
+	"io/fs"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -29,6 +31,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 )
 
 // 任务名固定枚举。写、读、前端三处是同一套协议，改这里必须三处同改，
@@ -102,10 +106,8 @@ type Store struct {
 	days int
 	max  int
 
-	// curDay/curFile 当前打开的日文件（懒创建：一天只有几条记录时不必空建文件）。
-	curDay  string
-	curFile *os.File
-	w       *bufio.Writer
+	// curDay 当前写入的日文件（懒创建：一天只有几条记录时不必空建文件）。
+	curDay string
 
 	// seen 是 RecordOnce 的去重表（key = uid|task|day），只保留当天。
 	seenDay string
@@ -132,7 +134,7 @@ func Open(dir string, days, maxLines int) *Store {
 		maxLines = DefaultMaxLines
 	}
 	s := &Store{dir: dir, days: days, max: maxLines, seen: map[string]bool{}}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := storage.MkdirAll(dir, 0o700); err != nil {
 		s.err = fmt.Errorf("taskhist: 建目录: %w", err)
 		return s
 	}
@@ -206,36 +208,25 @@ func (s *Store) recordLocked(e Entry, now time.Time) error {
 		s.fail(err)
 		return err
 	}
-	if _, err := s.w.Write(append(b, '\n')); err != nil {
-		s.fail(err)
-		return err
-	}
-	if err := s.w.Flush(); err != nil {
+	if err := storage.Append(s.pathFor(day), append(b, '\n')); err != nil {
 		s.fail(err)
 		return err
 	}
 	return nil
 }
 
-// rotateLocked 确保当前打开的是 day 对应的文件。跨天时关旧开新并触发一次整理。
+// rotateLocked ensures the current day file is day, compacting the day being
+// left before any record for the new day is written.
 func (s *Store) rotateLocked(day string) error {
-	if s.curDay == day && s.curFile != nil {
+	if s.curDay == day {
 		return nil
 	}
-	// ★顺序很重要：先记下要离开的那一天，整理**它**，再开新文件。
-	// 反过来（先开新再整理）压的一定是刚建的空文件，真正超限的那份永远削不到。
+	// Order matters: compact the previous day before accepting the new one.
 	prev := s.curDay
-	s.closeFileLocked()
+	s.curDay = day
 	if prev != "" && prev != day {
 		s.compactDay(prev)
 	}
-	f, err := os.OpenFile(s.pathFor(day), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return fmt.Errorf("taskhist: 打开日文件: %w", err)
-	}
-	s.curDay = day
-	s.curFile = f
-	s.w = bufio.NewWriter(f)
 	return nil
 }
 
@@ -243,31 +234,20 @@ func (s *Store) pathFor(day string) string {
 	return filepath.Join(s.dir, filePrefix+day+fileSuffix)
 }
 
-func (s *Store) closeFileLocked() {
-	if s.w != nil {
-		_ = s.w.Flush()
-	}
-	if s.curFile != nil {
-		_ = s.curFile.Close()
-	}
-	s.curFile, s.w, s.curDay = nil, nil, ""
-}
-
-// Close 关闭当前文件（进程退出前调用；不调用也能靠 OS 回收，flush 会丢最后几行）。
+// Close returns the first persistence error recorded by the store.
 func (s *Store) Close() error {
 	if s == nil {
 		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.closeFileLocked()
 	return s.err
 }
 
 // pruneOldLocked 删掉超过保留天数的日文件。
 func (s *Store) pruneOldLocked(now time.Time) {
 	cutoff := now.AddDate(0, 0, -s.days).Format(dayLayout)
-	ents, err := os.ReadDir(s.dir)
+	ents, err := storage.ReadDir(s.dir)
 	if err != nil {
 		s.fail(fmt.Errorf("taskhist: 读目录: %w", err))
 		return
@@ -279,7 +259,7 @@ func (s *Store) pruneOldLocked(now time.Time) {
 		}
 		day := strings.TrimSuffix(strings.TrimPrefix(name, filePrefix), fileSuffix)
 		if day < cutoff { // YYYY-MM-DD 字典序即时间序
-			_ = os.Remove(filepath.Join(s.dir, name))
+			_ = storage.Remove(filepath.Join(s.dir, name))
 		}
 	}
 }
@@ -311,54 +291,22 @@ func (s *Store) compactDay(day string) {
 	if len(lines) < s.max {
 		return
 	}
-	wasOpen := s.curDay == day && s.curFile != nil
-	if wasOpen {
-		s.closeFileLocked()
-	}
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-	if err != nil {
-		s.fail(err)
-		return
-	}
-	bw := bufio.NewWriter(f)
+	var buf bytes.Buffer
 	for _, ln := range lines {
-		if _, err := bw.WriteString(ln + "\n"); err != nil {
-			_ = f.Close()
-			s.fail(err)
-			return
-		}
+		buf.WriteString(ln)
+		buf.WriteByte('\n')
 	}
-	if err := bw.Flush(); err != nil {
-		_ = f.Close()
-		s.fail(err)
+	if err := storage.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		s.fail(fmt.Errorf("taskhist: 整理写入: %w", err))
 		return
-	}
-	if err := f.Close(); err != nil {
-		s.fail(err)
-		return
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		s.fail(fmt.Errorf("taskhist: 整理重命名: %w", err))
-		return
-	}
-	if wasOpen {
-		// ★重命名后旧句柄指向已消失的 inode：必须重新打开，否则后续写入落进
-		// 孤儿文件——Close 时 flush 还会失败，等于悄悄丢数据。
-		nf, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-		if err != nil {
-			s.fail(fmt.Errorf("taskhist: 整理后重开: %w", err))
-			return
-		}
-		s.curFile, s.w = nf, bufio.NewWriter(nf)
 	}
 }
 
 // readLines 读取文件最后 max 行（max<=0 表示全读）。
 func readLines(path string, max int) ([]string, error) {
-	f, err := os.Open(path)
+	f, err := storage.Open(path)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, err

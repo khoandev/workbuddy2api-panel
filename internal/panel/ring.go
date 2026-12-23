@@ -11,13 +11,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
+	"io/fs"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 )
 
 // 日志频道。
@@ -145,8 +146,8 @@ func (r *Ring) SetTaskArchive(path string) error {
 		return nil
 	}
 	r.loop.Do(func() { go r.persistLoop() })
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
+	f, err := storage.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
@@ -245,8 +246,8 @@ func (r *Ring) Flush() {
 		}
 	}
 	r.mu.Unlock()
-	for _, e := range q {
-		store.Append(e)
+	if len(q) > 0 && store != nil {
+		store.AppendBatch(q)
 	}
 	if !writeTasks {
 		return
@@ -263,23 +264,13 @@ func (r *Ring) Flush() {
 	r.mu.Unlock()
 }
 
-// persistTasks 把任务频道整体原子落盘（tmp+rename）。
+// persistTasks atomically replaces the task-channel snapshot.
 func persistTasks(path string, tasks []LogEntry) error {
 	raw, err := json.Marshal(tasks)
-	if err == nil {
-		err = os.MkdirAll(filepath.Dir(path), 0700)
-	}
-	tmp := path + ".tmp"
-	if err == nil {
-		err = os.WriteFile(tmp, raw, 0600)
-	}
-	if err == nil {
-		err = os.Rename(tmp, path)
-	}
 	if err != nil {
-		_ = os.Remove(tmp)
+		return err
 	}
-	return err
+	return storage.WriteFile(path, raw, 0o600)
 }
 
 // Write 按 \n 切分入环（实现 io.Writer）。频道互不淘汰，任务结果独立保存。

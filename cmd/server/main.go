@@ -36,10 +36,10 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/quotascan"
 	"github.com/misakano7545/workbuddy2api-panel/internal/redisstore"
 	"github.com/misakano7545/workbuddy2api-panel/internal/reqlog"
-	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
 	"github.com/misakano7545/workbuddy2api-panel/internal/scheduler"
 	"github.com/misakano7545/workbuddy2api-panel/internal/server"
 	"github.com/misakano7545/workbuddy2api-panel/internal/session"
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 	"github.com/misakano7545/workbuddy2api-panel/internal/taskhist"
 	"github.com/misakano7545/workbuddy2api-panel/internal/updater"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
@@ -102,10 +102,18 @@ func main() {
 	}
 	cfgPath := flag.String("config", "config.json", "配置文件路径（默认当前目录 config.json；不存在时自动生成推荐配置）")
 	flag.Parse()
+	if err := storage.InitFromEnv(); err != nil {
+		log.Fatalf("init storage: %v", err)
+	}
+	defer storage.Close()
 	// 实际生效的配置路径。必须在 flag.Parse() **之后**取值：flag.String 返回的指针
 	// 在 Parse 时才写入命令行值，此前取到的是默认值拷贝，-config 自定义路径时横幅
 	// 会报一份根本没读的文件。下面退回「默认+env」时清空，同理（issue #155）。
 	loadedFrom := *cfgPath
+	importState, err := beginLocalImport(*cfgPath)
+	if err != nil {
+		log.Fatalf("postgres import: %v", err)
+	}
 
 	cfg, err := Load(*cfgPath)
 	if err != nil {
@@ -114,12 +122,12 @@ func main() {
 			// 首次运行：目录下没有配置 → 自动落一份推荐配置（含随机 api_key）再加载。
 			// 双击 exe / 裸跑 docker 即开，无需先手工复制样例。
 			if key, werr := WriteDefault(*cfgPath); werr == nil {
-				log.Printf("config %s 不存在，已生成推荐配置（api_key=%s，记录在该文件里，可自行修改）", *cfgPath, key)
+				log.Printf("config %s 不存在，已生成推荐配置（api_key=%s，记录在该文件里，可自行修改）", storage.DisplayPath(*cfgPath), key)
 				cfg, err = Load(*cfgPath)
 			}
 			if err != nil {
 				// 生成失败（目录只读等）：退回纯默认 + env（旧行为兜底），不阻塞启动。
-				log.Printf("config %s not found (auto-generate failed), using defaults+env: %v", *cfgPath, err)
+				log.Printf("config %s not found (auto-generate failed), using defaults+env: %v", storage.DisplayPath(*cfgPath), err)
 				loadedFrom = ""
 				cfg, err = Load("")
 			}
@@ -127,6 +135,9 @@ func main() {
 		if err != nil {
 			log.Fatalf("load config: %v", err)
 		}
+	}
+	if err := finishLocalImport(importState, *cfgPath, cfg); err != nil {
+		log.Fatalf("postgres import: %v", err)
 	}
 
 	// 升级后新增的配置项在旧 config.json 里是看不见的（运行时已按默认值生效，
@@ -628,7 +639,7 @@ func main() {
 		// 模型上限探测数据（scripts/probe_max_tokens.py --panel-out 写入）：
 		// 与 state 文件同目录，缺省 data/output_probes.json。
 		ProbeFile:  stateSibling(cfg.StateFile, "output_probes.json"),
-		ConfigPath: *cfgPath,
+		ConfigPath: storage.DisplayPath(*cfgPath),
 		LoadConfig: func() (any, error) {
 			return Load(*cfgPath)
 		},
@@ -896,7 +907,11 @@ func main() {
 	if warn := insecureKeyWarning(cfg.Listen, cfg.APIKey); warn != "" {
 		log.Printf("WARN: %s", warn)
 	}
-	log.Print(listenBanner(cfg.Listen, loadedFrom, cfg.APIKey, cfg.Panel.Path))
+	bannerPath := loadedFrom
+	if bannerPath != "" {
+		bannerPath = storage.DisplayPath(bannerPath)
+	}
+	log.Print(listenBanner(cfg.Listen, bannerPath, cfg.APIKey, cfg.Panel.Path))
 	panelURL := "http://127.0.0.1" + panelListenPath(cfg.Listen) + cfg.Panel.Path + "/"
 	go startDesktop(ctx, stop, panelURL, desktopStatsFor(p, rec), cfg.AuthDir)
 	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
@@ -1108,9 +1123,8 @@ func updateSettingsFrom(u *Config) updater.Settings {
 
 func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up *upstream.Client, sch *scheduler.Scheduler, gw *server.Handler, pn *panel.Panel, running ...*Config) ([]string, error) {
 	// 1) 解析原始 JSON 为 map（保留用户手写的未知键），再叠加面板提交的键。
-	// BOM 在这里剥：这里用 os.ReadFile 直读、不过 safefile.Read；ParseConfig
-	// 内部也剥一次（双保险），但 Unmarshal 用的这份必须本处先剥。
-	oldRaw, err := os.ReadFile(path)
+	// BOM 在这里剥：storage.ReadFile does not validate JSON; ParseConfig strips it again.
+	oldRaw, err := storage.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read current config: %w", err)
 	}
@@ -1153,7 +1167,10 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	}
 	// safefile：tmp fsync 后才 rename，并把上一份有效配置留成 config.json.bak
 	// —— 掉电把 config.json 留成半截时，下次启动能捡回上一份。
-	if err := safefile.WriteKeep(path, out, 0o600); err != nil {
+	if err := storage.WriteKeep(path, out, 0o600); err != nil {
+		if storage.IsPostgres() {
+			return nil, fmt.Errorf("write config: %w", err)
+		}
 		switch {
 		case errors.Is(err, fs.ErrPermission):
 			// 配置所在目录不可写：Docker 里 /app 属主是镜像内的 app(10001)，而 compose 让

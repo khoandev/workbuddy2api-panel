@@ -22,12 +22,10 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
-	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
-	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 )
 
 // modelSeedFS 仓库种子版 model.json（context_catalog 静态表 27 值迁移，source=seed）。
@@ -75,7 +73,7 @@ func (c *modelCatalog) initLocked() {
 		c.loadSeedLocked()
 		return
 	}
-	raw, err := safefile.Read(c.path, nil)
+	raw, err := storage.ReadSafe(c.path, nil)
 	if err != nil {
 		// 不存在 / 不可读（两边都坏）→ 种子（首次启动形态）。
 		c.loadSeedLocked()
@@ -158,10 +156,7 @@ func (c *modelCatalog) saveLocked() {
 	if err != nil {
 		return
 	}
-	if dir := filepath.Dir(c.path); dir != "" {
-		_ = os.MkdirAll(dir, 0o755)
-	}
-	if err := safefile.Write(c.path, raw, 0o600); err != nil {
+	if err := storage.WriteFile(c.path, raw, 0o600); err != nil {
 		log.Printf("WARN: [upstream] model.json 落盘失败（内存缓存仍生效）: path=%s err=%v", c.path, err)
 	}
 }

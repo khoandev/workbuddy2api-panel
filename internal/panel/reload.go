@@ -36,7 +36,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -44,6 +43,7 @@ import (
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 )
 
 // ReloadResult 一次重载的结果（直接作为接口响应体）。
@@ -194,7 +194,7 @@ func (p *Panel) removeMissingLocked(seen map[string]bool, force bool, res *Reloa
 		}
 		// 护栏 4：文件其实在盘上（可能是面板刚写入、或扫描竞态）→ 视为在场，不计缺席。
 		if a := p.cfg.Pool.AuthByUID(st.UID); a != nil && a.FilePath != "" {
-			if _, statErr := os.Stat(a.FilePath); statErr == nil {
+			if _, statErr := storage.Stat(a.FilePath); statErr == nil {
 				delete(p.reloadMissing, st.UID)
 				continue
 			}
@@ -351,7 +351,7 @@ func (p *Panel) confirmMissing(reason string) (ReloadResult, error) {
 // 只用来判「扫描期间目录有没有被别人动过」——比内容指纹便宜，且能看见尚未写完的
 // 文件（大小/mtime 已变但内容还不完整）。
 func dirSignature(dir string) string {
-	entries, err := os.ReadDir(dir)
+	entries, err := storage.ReadDir(dir)
 	if err != nil {
 		return ""
 	}
@@ -377,7 +377,7 @@ func dirSignature(dir string) string {
 // 见 reloadIfChanged。它回答的是「账号语义变了吗」，backfill 回填 realm 属于
 // 「文件变了但账号没变」的情形，指纹不变，因此不会自激。
 func dirContentFingerprint(dir string) string {
-	entries, err := os.ReadDir(dir)
+	entries, err := storage.ReadDir(dir)
 	if err != nil {
 		return ""
 	}
@@ -387,7 +387,7 @@ func dirContentFingerprint(dir string) string {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
-		raw, rerr := os.ReadFile(path)
+		raw, rerr := storage.ReadFile(path)
 		if rerr != nil {
 			lines = append(lines, e.Name()+"|unreadable")
 			continue

@@ -23,13 +23,11 @@ import (
 	"io/fs"
 	"log"
 	"math/rand/v2"
-	"os"
-	"path/filepath"
 	"sort"
 	"sync"
 	"time"
 
-	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 )
 
 const (
@@ -136,7 +134,7 @@ func (r *Recorder) load() {
 	if r == nil {
 		return
 	}
-	b, err := safefile.Read(r.path, nil)
+	b, err := storage.ReadSafe(r.path, nil)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			log.Printf("WARN: [quotascan] 读取状态失败: %v", err)
@@ -428,11 +426,7 @@ func (r *Recorder) flush() {
 	f := file{Version: 1, Saved: r.clock().Format(time.RFC3339), Rows: rows}
 	b, err := json.MarshalIndent(f, "", "  ")
 	if err == nil {
-		err = os.MkdirAll(filepath.Dir(r.path), 0o700)
-	}
-	if err == nil {
-		// safefile.WriteKeep：唯一临时名 + fsync + 留 .bak，半截/全 0 文件可回退。
-		err = safefile.WriteKeep(r.path, b, 0o600)
+		err = storage.WriteKeep(r.path, b, 0o600)
 	}
 	if err != nil {
 		// 写失败恢复 dirty：否则进度要等下一次状态变化才会再尝试落盘。

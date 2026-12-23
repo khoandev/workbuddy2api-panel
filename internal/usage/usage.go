@@ -20,14 +20,12 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 )
 
 // hourlyKeep 小时桶的保留时长；超出后折叠为日桶。
@@ -331,7 +329,7 @@ func (r *Recorder) Rollup(now time.Time) {
 
 func (r *Recorder) load() error {
 	// safefile.Read：正文坏（掉电留全 0、被截断）时回退 .bak，统计不归零。
-	raw, err := safefile.Read(r.path, nil)
+	raw, err := storage.ReadSafe(r.path, nil)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -373,11 +371,7 @@ func (r *Recorder) flush(force bool) {
 		r.noteFlushFailure("序列化失败", err)
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(r.path), 0o755); err != nil {
-		r.noteFlushFailure("建目录失败", err)
-		return
-	}
-	if err := safefile.WriteKeep(r.path, raw, 0o600); err != nil {
+	if err := storage.WriteKeep(r.path, raw, 0o600); err != nil {
 		r.noteFlushFailure("原子替换失败", err)
 	}
 }
@@ -777,7 +771,7 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 	}
 
 	if r.path != "" {
-		if fi, err := os.Stat(r.path); err == nil {
+		if fi, err := storage.Stat(r.path); err == nil {
 			snap.FileBytes = fi.Size()
 		}
 	}
@@ -881,7 +875,7 @@ func (r *Recorder) Describe() string {
 	r.mu.Unlock()
 	var sz int64
 	if r.path != "" {
-		if fi, err := os.Stat(r.path); err == nil {
+		if fi, err := storage.Stat(r.path); err == nil {
 			sz = fi.Size()
 		}
 	}

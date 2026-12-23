@@ -7,18 +7,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 )
 
 var (
@@ -194,14 +193,16 @@ func New(path string, base *http.Transport, dialer *net.Dialer) (*Manager, error
 		exit: map[string]ExitInfo{}, firstProbe: make(chan struct{}),
 	}
 	if path != "" {
-		raw, err := safefile.Read(path, nil)
-		if err != nil && !os.IsNotExist(err) {
-			return nil, err
-		}
-		if err == nil {
+		if _, err := storage.Stat(path); err == nil {
+			raw, rerr := storage.ReadSafe(path, nil)
+			if rerr != nil {
+				return nil, rerr
+			}
 			if err := json.Unmarshal(raw, &m.data); err != nil {
 				return nil, fmt.Errorf("parse proxy pool: %w", err)
 			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
 		}
 	}
 	if err := m.data.Settings.validate(); err != nil {
@@ -279,10 +280,7 @@ func (m *Manager) commitLocked(d disk) error {
 		if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(m.path), 0o700); err != nil {
-			return err
-		}
-		if err := safefile.WriteKeep(m.path, raw, 0o600); err != nil {
+		if err := storage.WriteKeep(m.path, raw, 0o600); err != nil {
 			return err
 		}
 	}

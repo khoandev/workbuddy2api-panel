@@ -21,13 +21,11 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
-	"os"
-	"path/filepath"
 	"sort"
 	"sync"
 	"time"
 
-	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 )
 
 const (
@@ -295,7 +293,7 @@ func (r *Recorder) pruneDaysLocked(now time.Time) {
 
 func (r *Recorder) load() error {
 	// safefile.Read：正文坏（掉电留全 0/被截断）时回退 .bak，不把唯一历史当成空。
-	raw, err := safefile.Read(r.path, nil)
+	raw, err := storage.ReadSafe(r.path, nil)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil // 首次启动：空历史
@@ -350,10 +348,7 @@ func (r *Recorder) flush(force bool) {
 
 	raw, err := json.Marshal(snap)
 	if err == nil {
-		err = os.MkdirAll(filepath.Dir(r.path), 0o755)
-	}
-	if err == nil {
-		err = safefile.WriteKeep(r.path, raw, 0o600)
+		err = storage.WriteKeep(r.path, raw, 0o600)
 	}
 	if err != nil {
 		// 写失败恢复 dirty：否则要等下一条采样才再试，期间崩溃即丢。

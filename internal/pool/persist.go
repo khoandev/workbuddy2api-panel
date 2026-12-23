@@ -8,14 +8,12 @@ import (
 	"io/fs"
 	"log"
 	"math"
-	"os"
-	"path/filepath"
 	"sort"
 	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/cst"
-	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 )
 
 var flushInterval = 5 * time.Second
@@ -51,7 +49,7 @@ func (p *Pool) RestoreFromSnapshot() {
 	if store == nil || p.stateFp == "" {
 		return
 	}
-	localInfo, localErr := os.Stat(p.stateFp)
+	localInfo, localErr := storage.Stat(p.stateFp)
 	raw, ok := store.LoadState()
 	if !ok {
 		if localErr == nil {
@@ -128,7 +126,7 @@ func (p *Pool) Flush() {
 func (p *Pool) load() {
 	// safefile.Read：正文坏（掉电留全 0、被截断）时回退 state.json.bak，两边都坏
 	// 才放弃。文件不存在是首次启动，保持静默。
-	raw, err := safefile.Read(p.stateFp, nil)
+	raw, err := storage.ReadSafe(p.stateFp, nil)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			log.Printf("pool: state.json 不可用（%v），跳过本地状态恢复: %s", err, p.stateFp)
@@ -351,12 +349,8 @@ func (p *Pool) saveLocked() bool {
 		p.notePersistFail(err)
 		return false
 	}
-	if dir := filepath.Dir(p.stateFp); dir != "" {
-		_ = os.MkdirAll(dir, 0o755)
-	}
-	// safefile：fsync 后 rename（掉电不会留下全 0 的 state.json），并把上一份
-	// 有效内容留成 .bak —— 读到坏文件时兜底，冷却/停牌状态不至于一次掉电全丢。
-	if err := safefile.WriteKeep(p.stateFp, raw, 0o600); err != nil {
+	// WriteKeep keeps the previous valid state in .bak for fallback.
+	if err := storage.WriteKeep(p.stateFp, raw, 0o600); err != nil {
 		p.notePersistFail(err)
 		return false
 	}

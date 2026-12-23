@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/logfmt"
-	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 )
 
 // LimitEvent 是一次真实限流命中的可核对快照。
@@ -80,7 +80,7 @@ func loadLimitEvents(path string) ([]LimitEvent, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, nil
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := storage.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
@@ -108,15 +108,14 @@ func saveLimitEvents(path string, events []LimitEvent) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	if dir != "." && dir != "" {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+	if dir := filepath.Dir(path); dir != "." && dir != "" {
+		if err := storage.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
-		// MkdirAll 不会收紧已存在目录的权限；状态目录统一 0700。
-		_ = os.Chmod(dir, 0o700)
+		// MkdirAll does not tighten an existing directory; keep the state dir at 0700.
+		_ = storage.Chmod(dir, 0o700)
 	}
-	return safefile.WriteKeep(path, raw, 0o600)
+	return storage.WriteKeep(path, raw, 0o600)
 }
 
 // RecordLimitEvent 追加或合并一条限流事件。同一 (realm, uid, model, source)

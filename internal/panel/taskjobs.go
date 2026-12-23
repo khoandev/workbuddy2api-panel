@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sort"
 	"sync"
@@ -18,7 +17,7 @@ import (
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
-	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 )
 
 const (
@@ -594,17 +593,14 @@ func (m *taskJobManager) persistLocked() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(m.path), 0o755); err != nil {
-		return err
-	}
-	// safefile.WriteKeep：唯一临时名 + fsync + .bak，坏文件替换前另存 .bad。
-	return safefile.WriteKeep(m.path, raw, 0o600)
+	// WriteKeep keeps the previous valid file in .bak and saves corrupt content as .bad-*.
+	return storage.WriteKeep(m.path, raw, 0o600)
 }
 
 func readTaskJobs(path string) (map[string]TaskJob, error) {
 	jobs := make(map[string]TaskJob)
 	// safefile.Read：主文件坏时回退 .bak。
-	raw, err := safefile.Read(path, nil)
+	raw, err := storage.ReadSafe(path, nil)
 	if errors.Is(err, fs.ErrNotExist) {
 		return jobs, nil
 	}

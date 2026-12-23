@@ -28,7 +28,6 @@ func TestCompactTargetsPreviousDay(t *testing.T) {
 	}
 	// 直接把当前文件改名为昨天那份（模拟跨天前的状态）。
 	s.mu.Lock()
-	s.closeFileLocked()
 	_ = os.Rename(s.pathFor(time.Now().Format(dayLayout)), s.pathFor(yesterday))
 	s.curDay = yesterday
 	s.mu.Unlock()

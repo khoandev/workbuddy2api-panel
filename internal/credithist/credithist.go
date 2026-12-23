@@ -17,13 +17,11 @@ import (
 	"errors"
 	"io/fs"
 	"log"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 )
 
 // maxDelta 单次变动的留痕上限（对齐参考实现的 _MAX_DELTA）：超过它基本可断定是
@@ -81,7 +79,7 @@ func (l *Ledger) load() {
 	if l.path == "" {
 		return
 	}
-	raw, err := safefile.Read(l.path, nil)
+	raw, err := storage.ReadSafe(l.path, nil)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			log.Printf("[credithist] 读取 %s 失败（从空账本开始）: %v", l.path, err)
@@ -183,13 +181,7 @@ func (l *Ledger) write(raw []byte) {
 	if l.path == "" {
 		return
 	}
-	if dir := filepath.Dir(l.path); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			log.Printf("[credithist] 建目录失败: %v", err)
-			return
-		}
-	}
-	if err := safefile.WriteKeep(l.path, raw, 0o600); err != nil {
+	if err := storage.WriteKeep(l.path, raw, 0o600); err != nil {
 		log.Printf("[credithist] 原子替换失败: %v", err)
 	}
 }

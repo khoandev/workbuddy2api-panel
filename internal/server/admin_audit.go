@@ -11,11 +11,11 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 )
 
 type AuditLog struct {
@@ -29,16 +29,9 @@ func NewAuditLog(path, apiKey string) (*AuditLog, error) {
 	if path == "" {
 		return nil, errors.New("审计日志路径为空")
 	}
-	if dir := filepath.Dir(path); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, fmt.Errorf("创建审计日志目录 %s: %w", dir, err)
-		}
-	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
+	if err := storage.Append(path, nil); err != nil {
 		return nil, fmt.Errorf("打开审计日志 %s: %w", path, err)
 	}
-	_ = f.Close()
 	return &AuditLog{path: path, keyFP: keyFingerprint(apiKey)}, nil
 }
 
@@ -80,13 +73,7 @@ func (a *AuditLog) record(e auditEntry) {
 	line = append(line, '\n')
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	f, err := os.OpenFile(a.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		log.Printf("[audit] 打开 %s 失败，本条未落盘（操作已生效）：%v", a.path, err)
-		return
-	}
-	defer func() { _ = f.Close() }()
-	if _, err := f.Write(line); err != nil {
+	if err := storage.Append(a.path, line); err != nil {
 		log.Printf("[audit] 写入 %s 失败，本条未落盘（操作已生效）：%v", a.path, err)
 	}
 }

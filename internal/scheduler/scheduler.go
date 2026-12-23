@@ -23,8 +23,8 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/logfmt"
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
 	"github.com/misakano7545/workbuddy2api-panel/internal/quotascan"
-	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
 	"github.com/misakano7545/workbuddy2api-panel/internal/session"
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 	"github.com/misakano7545/workbuddy2api-panel/internal/taskhist"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 )
@@ -1450,7 +1450,7 @@ func (s *Scheduler) loadCreditRemindersLocked() map[string]creditReminderMark {
 		return s.creditReminder
 	}
 	out := map[string]creditReminderMark{}
-	if raw, err := safefile.Read(s.cfg.CreditReminderFile, nil); err == nil && len(raw) > 0 {
+	if raw, err := storage.ReadSafe(s.cfg.CreditReminderFile, nil); err == nil && len(raw) > 0 {
 		_ = json.Unmarshal(raw, &out)
 	}
 	return out
@@ -1470,7 +1470,7 @@ func (s *Scheduler) saveCreditRemindersLocked(marks map[string]creditReminderMar
 	}
 	raw, err := json.Marshal(marks)
 	if err == nil {
-		err = safefile.Write(s.cfg.CreditReminderFile, raw, 0o600)
+		err = storage.WriteFile(s.cfg.CreditReminderFile, raw, 0o600)
 	}
 	if err != nil {
 		log.Printf("scheduler: 积分提醒记账落盘失败（重启后当天会重发一次）: %v", err)

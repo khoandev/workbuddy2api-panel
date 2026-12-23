@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -18,7 +17,7 @@ import (
 	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/logfmt"
-	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 )
 
 // Auth 是归一化后的账号凭证（来源可以是插件 OAuth 嵌套形或手写扁平形）。
@@ -517,7 +516,7 @@ func (a *Auth) SaveAtomic() error {
 	}
 	// 落盘走 safefile：tmp fsync 后才 rename（掉电不会留下长度正确、内容全 0 的
 	// 凭证文件），并把上一份有效内容留成 <file>.bak —— LoadDir 读到坏文件时用它。
-	if err := safefile.WriteKeep(a.FilePath, raw, 0o600); err != nil {
+	if err := storage.WriteKeep(a.FilePath, raw, 0o600); err != nil {
 		// Docker bind-mount 权限问题的典型现场：容器内 app 用户（uid 10001）
 		// 对宿主机挂载目录无写权限。给出可操作指引而不是裸 syscall 错误。
 		msg := fmt.Sprintf("写入 %s 失败: %v", a.FilePath, err)
@@ -667,7 +666,7 @@ func LoadDir(dir string) ([]*Auth, error) {
 // 目录不存在视为空目录；其余读目录错误（挂载掉了、权限丢了）原样返回。filepath.Glob 会把
 // 这类 I/O 错误吞成「0 个文件」，热重载随后就把整个池删光，所以这里改用 os.ReadDir。
 func LoadDirReport(dir string) (LoadReport, error) {
-	entries, err := os.ReadDir(dir)
+	entries, err := storage.ReadDir(dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return LoadReport{}, err
 	}
@@ -682,8 +681,8 @@ func LoadDirReport(dir string) (LoadReport, error) {
 	// 池里「后载入者胜出」才等于「最新凭证胜出」。不排序的话 glob 顺序（字典序）可能让
 	// 陈旧备份胜出——那账号在面板上表现为 token 失效。取不到 mtime 的文件排最前（先被覆盖）。
 	sort.SliceStable(files, func(i, j int) bool {
-		fi, erri := os.Stat(files[i])
-		fj, errj := os.Stat(files[j])
+		fi, erri := storage.Stat(files[i])
+		fj, errj := storage.Stat(files[j])
 		if erri != nil || errj != nil {
 			return erri != nil && errj == nil
 		}
@@ -700,7 +699,7 @@ func LoadDirReport(dir string) (LoadReport, error) {
 		// 坏文件不再静默跳过：safefile.Read 在正文损坏时回退到 .bak（掉电留下的
 		// 全 0 文件因此还能救回账号），两边都坏才放弃，并且说清是哪个文件、坏在哪
 		// ——「账号凭空少了一个」比多打一行 ERROR 难查得多。
-		raw, err := safefile.Read(f, func(b []byte) bool {
+		raw, err := storage.ReadSafe(f, func(b []byte) bool {
 			_, perr := Parse(b)
 			return perr == nil
 		})

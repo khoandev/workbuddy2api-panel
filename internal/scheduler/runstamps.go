@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/cst"
-	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 )
 
 // ranToday 报告 kind 今天是否已经补跑过。未配置 RunStampFile 时恒 false（旧行为）。
@@ -49,7 +49,7 @@ func (s *Scheduler) markRan(kinds []taskKind, now time.Time) {
 	}
 	raw, err := json.Marshal(st)
 	if err == nil {
-		err = safefile.Write(s.cfg.RunStampFile, raw, 0o600)
+		err = storage.WriteFile(s.cfg.RunStampFile, raw, 0o600)
 	}
 	if err != nil {
 		log.Printf("scheduler: 补跑标记落盘失败（下次重启会再补一轮）: %v", err)
@@ -58,7 +58,7 @@ func (s *Scheduler) markRan(kinds []taskKind, now time.Time) {
 
 // loadStamps 读标记；文件不在/坏了都当空表（宁可多补一轮，不因此不跑）。
 func (s *Scheduler) loadStamps() map[string]string {
-	raw, err := safefile.Read(s.cfg.RunStampFile, nil)
+	raw, err := storage.ReadSafe(s.cfg.RunStampFile, nil)
 	if err != nil {
 		return map[string]string{}
 	}

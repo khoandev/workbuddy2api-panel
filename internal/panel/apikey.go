@@ -12,11 +12,11 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
+	"github.com/misakano7545/workbuddy2api-panel/internal/storage"
 )
 
 // apiKeyUIDMaxLen 派生/显式 uid 的长度上限（与 validImportUID 同口径：拼文件名的兜底）。
@@ -80,7 +80,7 @@ func (p *Panel) addAPIKey(w http.ResponseWriter, r *http.Request) {
 	}
 	// realm 按现有约定补全（静态 Key 恒 CN；与 LoadDir 存量迁移同口径）。
 	_, _ = a.BackfillRealm()
-	if err := os.MkdirAll(p.cfg.AuthDir, 0o755); err != nil {
+	if err := storage.MkdirAll(p.cfg.AuthDir, 0o755); err != nil {
 		writeErr(w, http.StatusInternalServerError, "mkdir auth dir: "+err.Error())
 		return
 	}
