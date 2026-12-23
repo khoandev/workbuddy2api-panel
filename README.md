@@ -501,7 +501,9 @@ HTTP/HTTPS 使用标准代理传输；`socks5` 在本机解析目标域名，`so
 - 仍留在本机磁盘：`prompt.file`、`upstream.device_token_file`、`output_probes.json`、`dump_dir`、`WB2API_CAPTURE_DIR`、二进制与更新临时文件、导出 ZIP 临时文件，以及 `cmd/login` / `cmd/credit` / `cmd/signin` / `cmd/trial` 各 CLI（这些 CLI 不支持 PostgreSQL，请用面板登录/导入）。
 - 首次切换到 PostgreSQL 时，如果数据库还没有 config 且本地存在 `config.json`，会把本地的 config、账号、状态文件与日志一次性复制进数据库（通过 `wb2api_meta.local_import_v1` 标记，已有对象不覆盖，本地文件不改不删）。确认数据无误后可自行删除本地文件；之后重启会从数据库恢复。数据库已有 config 时不会导入本地文件。
 - 连接失败或 URI 无效会直接启动失败，不回退到本地磁盘；日志与面板不会输出 URI、主机或密码。面板中的配置路径显示为 `postgres:config.json`。
+- 数据库角色需要目标 schema 上的 `CREATE` 权限（首次启动自动建表）；如果 schema 事先建好且归别的角色所有，请授权该角色 `CREATE` 及对 `wb2api_*` 表的读写权限。可通过连接串的 `search_path` 指定专用 schema。
 - 同一数据库只支持一个服务端实例运行；账号池、排程与登录会话仍是进程内状态。
+- 备份使用 PostgreSQL 自带工具：`pg_dump --format=custom --schema=<schema> "$WB2A_POSTGRES_URI" --file=wb2api.dump`，恢复用 `pg_restore`（恢复前停止服务端）。没有内置备份按钮，也不要只备份本地磁盘文件。
 - 设置 `WB2A_TEST_POSTGRES_URI` 可运行 `internal/storage` 与 `cmd/server` 的 PostgreSQL 测试（每个测试使用独立随机 schema 并在结束时删除）。
 
 ## 🪟 Windows 常驻运行（开机自启 + 崩溃重启）
