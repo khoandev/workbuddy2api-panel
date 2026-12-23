@@ -83,7 +83,7 @@ IPWO 住宅代理：为全球 API 连接提供灵活的网络支持。
 | 💬 **系统提示词体系** | 网关自有提示词替换客户端 system（默认 `custom`），从源头消灭 system 来源的内容误报；`passthrough` 遇拦截自动降级重试 |
 | 🗑️ **指纹脱敏** | 出站请求体黑名单指纹字段清洗（可关闭），与提示词体系两层叠加 |
 | 📊 **可观测** | 每请求一行表格日志（TTFB / token 速率 / uid）；**运行日志按天落盘**（重启回填、按今日/3 天/7 天导出 ZIP）；**上游劣化滑窗告警**（5 分钟窗内 TTFB≥8s 占比≥30% 或 5xx≥10% 时打一条聚合 WARN——「全 200 但每个请求 20 秒」这种无告警停摆从此可见）；`/healthz` 带 `service` 身份标识可接负载均衡 / 宿主探活 |
-| 💾 **状态持久化** | 池状态本地原子落盘 + Upstash Redis 异步镜像（可选），重启择新恢复 |
+| 💾 **状态持久化** | 池状态原子落盘（PostgreSQL 或本地文件；默认 `docker-compose.yml` 用 PostgreSQL）+ Upstash Redis 异步镜像（可选），重启择新恢复 |
 | 🎬 **媒体生成 + MCP** | 生图 / 改图 / 出视频（异步任务，可阻塞等结果）与 `POST /mcp`（MCP 工具：生成图片、改图、生成视频、查任务、列媒体模型）；记账、换号、错误策略与对话走同一条路径。另有**可选**的「裁掉右下角水印」后处理（默认关闭）。3D 生成（`/v1/3d/*` + `generate_3d` / `get_3d_task`）代码已就绪但**默认关闭**，打开后临时云凭证由网关用已登录账号自动签发（默认，无须手工收集；也可手工覆盖，见下） |
 | 🖥️ **Web 控制台** | 内嵌单页面板（明暗主题），账号运维 / 模型档位查询 / 在线改配置（热生效）/ 运行日志 / 积分任务 |
 
@@ -490,20 +490,49 @@ HTTP/HTTPS 使用标准代理传输；`socks5` 在本机解析目标域名，`so
 ### 非桌面 / 容器部署影响
 
 - Linux / macOS 无系统托盘，**默认不自动打开浏览器**；需要时显式设 `WB2A_OPEN_BROWSER=1`，无头环境保持默认即可，不会每次启动去执行 `xdg-open`。
-- 服务器 / 容器部署**不搬凭证目录**：`auth_dir` 默认仍是程序目录 `./auths`（`%APPDATA%` 那套只在 Windows 生效），`auths/` + `data/` 的挂载与备份习惯不变，升级不需要改路径。
-- `login.sh` 默认仍写程序目录 `./auths`，与容器挂载流程一致；若服务端显式设置了 `auth_dir`（包括 Windows 桌面默认目录），给 `login.sh` 设同一个 `WB2A_AUTH_DIR` 指向**容器内实际路径**，不要直接写宿主 `$APPDATA` / `$XDG_CONFIG_HOME` 路径。备份 / 迁移也按实际 `auth_dir` 与 `state_file` 目录进行。
+- 服务器 / 容器部署**不搬凭证目录**：本地文件模式下 `auth_dir` 默认仍是程序目录 `./auths`（`%APPDATA%` 那套只在 Windows 生效）。PostgreSQL 模式（含默认 `docker-compose.yml`）的 config、账号、状态与日志都存数据库，不需要挂载 `./auths` / `./data`；只有从本地文件模式一次性迁移时才临时挂载导入。
+- `login.sh` 默认仍写程序目录 `./auths`（本地文件模式）；PostgreSQL 模式下 CLI 不支持，请在面板登录 / 导入。若服务端显式设置了 `auth_dir`（本地文件模式，包括 Windows 桌面默认目录），给 `login.sh` 设同一个 `WB2A_AUTH_DIR` 指向**容器内实际路径**，不要直接写宿主 `$APPDATA` / `$XDG_CONFIG_HOME` 路径。备份 / 迁移也按实际 `auth_dir` 与 `state_file` 目录进行。
 
-## 🗄️ PostgreSQL 存储（可选）
+## 🗄️ PostgreSQL 存储
 
-设置环境变量 `WB2A_POSTGRES_URI`（例如 `postgres://user:pass@host:5432/db?sslmode=require`）后，服务端把自身状态读写到 PostgreSQL；不设置时行为与本地文件完全一致。不需要修改 `config.json` 或 `config.example.json`。
+仓库自带的 `docker-compose.yml` 默认启动 PostgreSQL，并把 config、账号、状态与日志都存进数据库。直接运行二进制时，设置环境变量 `WB2A_POSTGRES_URI`（例如 `postgres://user:pass@host:5432/db?sslmode=require`）才启用 PostgreSQL；不设置时行为与本地文件完全一致。不需要修改 `config.json` 或 `config.example.json`。
+
+### Docker Compose 部署（默认 PostgreSQL）
+
+```bash
+cp .env.example .env
+# 修改 .env 里的 POSTGRES_PASSWORD（只用字母、数字和 . _ ~ -，密码会拼进 URI）
+docker compose pull
+docker compose up -d
+```
+
+- `postgres` 使用 `postgres:17-alpine`，数据落在 `pgdata` 卷，默认不向宿主机映射端口；`wb2api` 等健康检查通过后启动。
+- `wb2api` 自动使用 `WB2A_POSTGRES_URI=postgres://<user>:<pass>@postgres:5432/<db>?sslmode=disable`。首次启动数据库为空时会自动生成带随机 `api_key` 的配置写进 PostgreSQL，用 `docker compose logs wb2api` 查看日志里打印的 `api_key`（或之后在面板改）。不要再用 `config.example.json` 里的 `test_key` 对外监听。
+- 默认不再挂载 `./auths`、`./data`、`./config.json`，更新 / 重建容器不影响数据。
+- 从旧版本地文件部署迁移：确认宿主机已有 `./config.json`、`./auths`、`./data`，取消 `docker-compose.yml` 里迁移用 `volumes` 注释并启动一次。数据库为空且本地存在 `config.json` 时，服务端会把本地 config、账号、状态与日志一次性导入 PostgreSQL，日志打印 `[storage] imported N local file(s) into PostgreSQL`；在面板核对数据无误后，注释回挂载并删除本地文件。`wb2api_meta.local_import_v1=done` 后不会再次导入。
+- 备份 / 恢复使用 PostgreSQL 自带工具（恢复前先停 `wb2api`）：
+
+```bash
+# 备份（应用运行中可用；也可以先 docker compose stop wb2api）
+docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom -f /tmp/wb2api.dump'
+docker compose cp postgres:/tmp/wb2api.dump ./wb2api.dump
+
+# 恢复
+docker compose stop wb2api
+docker compose cp ./wb2api.dump postgres:/tmp/wb2api.dump
+docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists /tmp/wb2api.dump'
+docker compose start wb2api
+```
+
+### 行为与限制
 
 - 存入 PostgreSQL：config（含 `.bak` / `.bad-*`）、`auth_dir` 下的账号文件与备份、`state_file` 同目录的状态文件、`task-history/`、`request-logs/`、`panel-logs/`、`admin.audit_file`。表在启动时自动创建（`wb2api_objects` / `wb2api_chunks` / `wb2api_dirs` / `wb2api_meta`），遵循连接串的 `search_path`。
 - 仍留在本机磁盘：`prompt.file`、`upstream.device_token_file`、`output_probes.json`、`dump_dir`、`WB2API_CAPTURE_DIR`、二进制与更新临时文件、导出 ZIP 临时文件，以及 `cmd/login` / `cmd/credit` / `cmd/signin` / `cmd/trial` 各 CLI（这些 CLI 不支持 PostgreSQL，请用面板登录/导入）。
 - 首次切换到 PostgreSQL 时，如果数据库还没有 config 且本地存在 `config.json`，会把本地的 config、账号、状态文件与日志一次性复制进数据库（通过 `wb2api_meta.local_import_v1` 标记，已有对象不覆盖，本地文件不改不删）。确认数据无误后可自行删除本地文件；之后重启会从数据库恢复。数据库已有 config 时不会导入本地文件。
-- 连接失败或 URI 无效会直接启动失败，不回退到本地磁盘；日志与面板不会输出 URI、主机或密码。面板中的配置路径显示为 `postgres:config.json`。
+- 连接失败或 URI 无效会直接启动失败，不回退到本地磁盘；日志与面板不会输出 URI、主机或密码。面板中的配置路径显示为 `postgres:<对象键>`（二进制默认 `config.json`，容器入口 `-config /app/config.json`）。
 - 数据库角色需要目标 schema 上的 `CREATE` 权限（首次启动自动建表）；如果 schema 事先建好且归别的角色所有，请授权该角色 `CREATE` 及对 `wb2api_*` 表的读写权限。可通过连接串的 `search_path` 指定专用 schema。
 - 同一数据库只支持一个服务端实例运行；账号池、排程与登录会话仍是进程内状态。
-- 备份使用 PostgreSQL 自带工具：`pg_dump --format=custom --schema=<schema> "$WB2A_POSTGRES_URI" --file=wb2api.dump`，恢复用 `pg_restore`（恢复前停止服务端）。没有内置备份按钮，也不要只备份本地磁盘文件。
+- 非 Compose 部署的备份：`pg_dump --format=custom --schema=<schema> "$WB2A_POSTGRES_URI" --file=wb2api.dump`，恢复用 `pg_restore`（恢复前停止服务端）。没有内置备份按钮，也不要只备份本地磁盘文件。
 - 设置 `WB2A_TEST_POSTGRES_URI` 可运行 `internal/storage` 与 `cmd/server` 的 PostgreSQL 测试（每个测试使用独立随机 schema 并在结束时删除）。
 
 ## 🪟 Windows 常驻运行（开机自启 + 崩溃重启）
