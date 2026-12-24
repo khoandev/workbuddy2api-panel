@@ -2,6 +2,7 @@ package reqlog
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,6 +26,22 @@ func TestRecorderMetricsAndRecent(t *testing.T) {
 	}
 	if len(s.Recent) != 2 || s.Recent[0].RequestID != "bad" || s.Recent[1].RequestID != "ok" {
 		t.Fatalf("recent = %+v, want newest first", s.Recent)
+	}
+}
+
+func TestRecorderRecentRingKeepsNewestFirst(t *testing.T) {
+	r := New(Config{})
+	for i := range recentLimit + 10 {
+		r.Record(Event{RequestID: fmt.Sprintf("e-%d", i)})
+	}
+	s := r.Snapshot()
+	if len(s.Recent) != recentLimit || s.Recent[0].RequestID != "e-109" || s.Recent[recentLimit-1].RequestID != "e-10" {
+		t.Fatalf("recent len=%d first=%q last=%q", len(s.Recent), s.Recent[0].RequestID, s.Recent[len(s.Recent)-1].RequestID)
+	}
+	s.Recent[0].RequestID = "mutated"
+	s2 := r.Snapshot()
+	if s2.Recent[0].RequestID != "e-109" {
+		t.Fatalf("snapshot aliases ring: first=%q", s2.Recent[0].RequestID)
 	}
 }
 
@@ -203,6 +220,48 @@ func TestArchivePruneHonorsSize(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].Name() != "requests-2026-09-22.jsonl" {
 		t.Fatalf("remaining = %+v, want newest file only", entries)
+	}
+}
+
+func TestArchivePruneRunsOnInterval(t *testing.T) {
+	old := pruneInterval
+	pruneInterval = time.Hour
+	defer func() { pruneInterval = old }()
+
+	dir := t.TempDir()
+	first := filepath.Join(dir, "requests-2000-01-01.jsonl")
+	if err := os.WriteFile(first, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stale := time.Now().AddDate(0, 0, -30)
+	if err := os.Chtimes(first, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+
+	r := New(Config{Enabled: true, Dir: dir, RetentionDays: 1, MaxBytes: 1 << 20, FileMaxBytes: 1 << 20})
+	defer r.Close()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, err := os.Stat(first); os.IsNotExist(err) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("first ticker tick did not prune expired archive file")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	second := filepath.Join(dir, "requests-1999-01-01.jsonl")
+	if err := os.WriteFile(second, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(second, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1200 * time.Millisecond)
+	if _, err := os.Stat(second); err != nil {
+		t.Fatalf("expired archive file was pruned before pruneInterval elapsed: %v", err)
 	}
 }
 

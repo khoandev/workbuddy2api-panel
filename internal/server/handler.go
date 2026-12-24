@@ -1403,10 +1403,19 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// value」+ code 11101——从这句话看不出是谁把 body 发坏的，而网关此前会原样转发
 	// （2026-11-27 真机实测：body 以 "POST " 开头也照转）。这里提前拦住，并把开头片段
 	// 回给客户端：报的人一眼就能看到自己的客户端到底发了什么，不用等服务端抓包。
-	if trimmed := bytes.TrimSpace(bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))); !json.Valid(trimmed) {
-		writeOpenAIError(w, http.StatusBadRequest, "invalid_request",
-			fmt.Sprintf("request body is not valid JSON; it starts with %q", logfmt.Truncate(string(trimmed), 48)))
-		return
+	body = bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))
+	var peek struct {
+		Stream bool   `json:"stream"`
+		Model  string `json:"model"`
+	}
+	if err := json.Unmarshal(body, &peek); err != nil {
+		var typeErr *json.UnmarshalTypeError
+		if !errors.As(err, &typeErr) {
+			trimmed := bytes.TrimSpace(body)
+			writeOpenAIError(w, http.StatusBadRequest, "invalid_request",
+				fmt.Sprintf("request body is not valid JSON; it starts with %q", logfmt.Truncate(string(trimmed), 48)))
+			return
+		}
 	}
 	// 大请求体图片整形（默认关闭，见 shape.go）：客户端每轮重发全部 base64 图时，
 	// 去重/限量/按字节预算丢最旧的图，避免这段会话每轮都撞上游请求体上限。
@@ -1426,11 +1435,6 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 		body = shaped
 	}
-	var peek struct {
-		Stream bool   `json:"stream"`
-		Model  string `json:"model"`
-	}
-	_ = json.Unmarshal(body, &peek)
 	if strings.TrimSpace(peek.Model) == "" {
 		// OpenAI-compatible clients sometimes omit model when only one model is
 		// configured. Fall back to the upstream "auto" router instead of sending

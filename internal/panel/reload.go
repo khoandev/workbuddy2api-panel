@@ -301,24 +301,40 @@ const relooadEndpointPath = "POST /panel/api/accounts/reload"
 // 计数表里还有待确认的账号时，走一次只做 stat 的轻量确认：不重解析目录、不刷审计
 // 日志，代价是池大小量级的 stat。
 func (p *Panel) reloadIfChanged(reason string) (ReloadResult, error) {
-	fp := dirContentFingerprint(p.cfg.AuthDir)
+	sig := dirSignature(p.cfg.AuthDir)
 	p.reloadMu.Lock()
-	last := p.reloadFingerprint
+	lastSig := p.reloadDirSignature
+	lastFP := p.reloadFingerprint
 	pending := len(p.reloadMissing) > 0
 	p.reloadMu.Unlock()
-	if fp != "" && fp == last {
+	if sig != "" && lastSig != "" && sig == lastSig {
 		if pending {
 			return p.confirmMissing(reason)
 		}
 		return ReloadResult{Skipped: true, Reason: "目录未变化"}, nil
+	}
+	if lastFP != "" {
+		fp := dirContentFingerprint(p.cfg.AuthDir)
+		if fp != "" && fp == lastFP {
+			p.reloadMu.Lock()
+			p.reloadDirSignature = sig
+			p.reloadMu.Unlock()
+			if pending {
+				return p.confirmMissing(reason)
+			}
+			return ReloadResult{Skipped: true, Reason: "目录未变化"}, nil
+		}
 	}
 	res, err := p.ReloadAccountsReason(reason)
 	if err != nil {
 		return res, err
 	}
 	if !res.Skipped {
+		sigAfter := dirSignature(p.cfg.AuthDir)
+		fpAfter := dirContentFingerprint(p.cfg.AuthDir)
 		p.reloadMu.Lock()
-		p.reloadFingerprint = fp
+		p.reloadDirSignature = sigAfter
+		p.reloadFingerprint = fpAfter
 		p.reloadMu.Unlock()
 	}
 	return res, nil

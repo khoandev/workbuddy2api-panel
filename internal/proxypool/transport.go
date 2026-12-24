@@ -465,6 +465,7 @@ func (m *Manager) Probe(ctx context.Context, id string) error {
 	}
 	m.health[id] = h
 	m.rebindLocked(time.Now())
+	m.signal()
 	return nil
 }
 
@@ -509,10 +510,55 @@ func (m *Manager) finishFirstProbe() {
 	}
 }
 
+const maxProbeIntervalSeconds = 86400
+
+func probeInterval(s Settings) time.Duration {
+	sec := s.IntervalSeconds
+	if sec < 1 {
+		sec = 1
+	}
+	if sec > maxProbeIntervalSeconds {
+		sec = maxProbeIntervalSeconds
+	}
+	return time.Duration(sec) * time.Second
+}
+
+func (m *Manager) takeDueLocked(now time.Time) (due []string, wait time.Duration) {
+	wait = -1
+	for _, n := range m.data.Nodes {
+		if m.checking[n.ID] {
+			continue
+		}
+		if m.requested[n.ID] {
+			due = append(due, n.ID)
+			delete(m.requested, n.ID)
+			h := m.health[n.ID]
+			h.attemptedAt = now
+			m.health[n.ID] = h
+			continue
+		}
+		if !n.Enabled {
+			continue
+		}
+		interval := probeInterval(m.data.Settings)
+		h := m.health[n.ID]
+		elapsed := now.Sub(h.attemptedAt)
+		if elapsed >= interval {
+			due = append(due, n.ID)
+			h.attemptedAt = now
+			m.health[n.ID] = h
+		} else {
+			remaining := interval - elapsed
+			if wait < 0 || remaining < wait {
+				wait = remaining
+			}
+		}
+	}
+	return due, wait
+}
+
 // Run is blocking and must finish before Close. Disabled-by-health nodes remain due.
 func (m *Manager) Run(ctx context.Context) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
 	jobs := make(chan string)
 	var wg sync.WaitGroup
 	for range 8 {
@@ -527,12 +573,7 @@ func (m *Manager) Run(ctx context.Context) {
 	defer func() { close(jobs); wg.Wait() }()
 	for {
 		m.mu.Lock()
-		var due []string
-		for _, n := range m.data.Nodes {
-			if !m.checking[n.ID] && (m.requested[n.ID] || (n.Enabled && time.Since(m.health[n.ID].attemptedAt) >= time.Duration(m.data.Settings.IntervalSeconds)*time.Second)) {
-				due = append(due, n.ID)
-			}
-		}
+		due, wait := m.takeDueLocked(time.Now())
 		m.mu.Unlock()
 		for _, id := range due {
 			select {
@@ -541,11 +582,25 @@ func (m *Manager) Run(ctx context.Context) {
 				return
 			}
 		}
+		if len(due) > 0 {
+			continue
+		}
+		if wait < 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-m.wake:
+			}
+			continue
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
 		case <-m.wake:
+			timer.Stop()
+		case <-timer.C:
 		}
 	}
 }

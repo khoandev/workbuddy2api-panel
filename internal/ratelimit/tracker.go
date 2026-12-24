@@ -31,12 +31,12 @@ type TrackerConfig struct {
 	// EventPath 是限流事件账本路径；空串表示只存内存（测试）。
 	EventPath string
 	Deps      Deps
-	// RefreshEvery 是后台重算周期；<=0 用 30s。
+	// RefreshEvery 是后台重算周期；<=0 用 2m。
 	RefreshEvery time.Duration
 	Logf         func(format string, args ...any)
 }
 
-const defaultRefreshEvery = 30 * time.Second
+const defaultRefreshEvery = 2 * time.Minute
 
 // chainRow 是某 (域, 模型) 的链缓存，供 6004 逐级降级用。
 type chainRow struct {

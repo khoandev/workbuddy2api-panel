@@ -45,6 +45,9 @@ const (
 	// maxPoints 点数硬上限（所有账号合计）。超过时立即折叠，避免异常把文件撑爆。
 	maxPoints = 200_000
 
+	// rollupEvery 后台粒度折叠的最小间隔。
+	rollupEvery = time.Hour
+
 	// dayLayout 日粒度键的格式（本地时区，与用户直觉一致）。
 	dayLayout = "2006-01-02"
 
@@ -81,10 +84,11 @@ type file struct {
 
 // Recorder 并发安全的余额采样记录器。
 type Recorder struct {
-	mu     sync.Mutex
-	path   string
-	points []Point // 按 TS 升序维护（Add 时追加，采样本身即时间递增）
-	dirty  bool
+	mu         sync.Mutex
+	path       string
+	points     []Point // 按 TS 升序维护（Add 时追加，采样本身即时间递增）
+	dirty      bool
+	lastRollup time.Time
 	// flushMu 串行化落盘（快照→写盘→rename 整段）：后台 ticker 与面板 Save() 可并发进
 	// flush，没有它时旧快照会盖掉新快照。锁序：先 flushMu 后 mu。
 	flushMu sync.Mutex
@@ -195,8 +199,25 @@ func (r *Recorder) Rollup(now time.Time) {
 	r.rollupLocked(now)
 }
 
+func (r *Recorder) maybeRollup(now time.Time) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	if !r.lastRollup.IsZero() && now.Sub(r.lastRollup) < rollupEvery {
+		r.mu.Unlock()
+		return
+	}
+	r.lastRollup = now
+	r.mu.Unlock()
+	r.Rollup(now)
+}
+
 func (r *Recorder) rollupLocked(now time.Time) {
 	cutoff := now.Add(-detailedKeep).Unix()
+	if len(r.points) == 0 || r.points[0].TS >= cutoff {
+		return
+	}
 
 	// 待折叠：超出 detailedKeep 的原始点，按 (uid, 日) 分组取当日最后一个水位，
 	// 同时把当日全部原始点按相邻差值累加出消耗/到账（折叠后没有相邻对了，
@@ -379,7 +400,7 @@ func (r *Recorder) Start() {
 				r.flush(true)
 				return
 			case <-t.C:
-				r.Rollup(time.Now()) // 顺带做粒度折叠（含超期裁剪）
+				r.maybeRollup(time.Now()) // 顺带做粒度折叠（含超期裁剪）
 				r.flush(false)
 			}
 		}

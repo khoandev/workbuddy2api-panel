@@ -178,7 +178,9 @@ type Recorder struct {
 	succeeded   int64
 	httpSuccess int64
 	durationSum int64
-	recent      []Event
+	recent      []Event // fixed-length ring, oldest entry overwritten
+	recentNext  int
+	recentLen   int
 	archive     *archiveWriter
 	// observer 请求完成事件的同步观察者（可选，如模型缓存时间统计）。
 	// 在 Record 完成记账后、锁外调用；观察者不得阻塞请求路径。
@@ -193,7 +195,7 @@ func New(cfg Config) *Recorder {
 	if cfg.QueueSize <= 0 {
 		cfg.QueueSize = defaultQueue
 	}
-	r := &Recorder{started: time.Now(), recent: make([]Event, 0, recentLimit)}
+	r := &Recorder{started: time.Now(), recent: make([]Event, recentLimit)}
 	r.archive = newArchiveWriter(cfg)
 	return r
 }
@@ -245,9 +247,10 @@ func (r *Recorder) Record(e Event) {
 		r.httpSuccess++
 	}
 	r.durationSum += e.DurationMs
-	r.recent = append([]Event{e}, r.recent...)
-	if len(r.recent) > recentLimit {
-		r.recent = r.recent[:recentLimit]
+	r.recent[r.recentNext] = e
+	r.recentNext = (r.recentNext + 1) % recentLimit
+	if r.recentLen < recentLimit {
+		r.recentLen++
 	}
 	obs := r.observer
 	r.mu.Unlock()
@@ -270,13 +273,20 @@ func (r *Recorder) Snapshot() Snapshot {
 		Completed: r.completed,
 		InFlight:  r.inFlight,
 		Succeeded: r.succeeded,
-		Recent:    append([]Event(nil), r.recent...),
 	}
 	if r.completed > 0 {
 		s.Failed = r.completed - r.succeeded
 		s.SuccessRate = round1(float64(r.succeeded) / float64(r.completed) * 100)
 		s.HTTPSuccessRate = round1(float64(r.httpSuccess) / float64(r.completed) * 100)
 		s.AvgDurationMs = float64(r.durationSum) / float64(r.completed)
+	}
+	if r.recentLen > 0 {
+		out := make([]Event, r.recentLen)
+		for i := range r.recentLen {
+			idx := (r.recentNext - 1 - i + recentLimit) % recentLimit
+			out[i] = r.recent[idx]
+		}
+		s.Recent = out
 	}
 	r.mu.Unlock()
 	if r.archive != nil {
@@ -668,10 +678,14 @@ func (w *archiveWriter) enqueue(e Event) {
 	}
 }
 
+// pruneInterval controls how often archive retention/size pruning runs; the flush ticker itself stays at 1s.
+var pruneInterval = 5 * time.Minute
+
 func (w *archiveWriter) run() {
 	defer close(w.done)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	var lastPrune time.Time
 	for {
 		select {
 		case e := <-w.ch:
@@ -680,7 +694,10 @@ func (w *archiveWriter) run() {
 			out <- w.purgeNow()
 		case <-ticker.C:
 			w.flush()
-			w.prune()
+			if lastPrune.IsZero() || time.Since(lastPrune) >= pruneInterval {
+				w.prune()
+				lastPrune = time.Now()
+			}
 		case <-w.stop:
 			for {
 				select {

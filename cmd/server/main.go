@@ -93,6 +93,7 @@ func stateSibling(stateFile, name string) string {
 }
 
 func main() {
+	applyRuntimeMemoryLimit()
 	prepareDesktopUI()
 	if handled, err := updater.HandleSelfUpdate(os.Args); handled {
 		if err != nil {

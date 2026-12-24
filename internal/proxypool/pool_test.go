@@ -333,6 +333,121 @@ func TestProbeConcurrencyBound(t *testing.T) {
 	}
 }
 
+func TestProbeScheduleNextDue(t *testing.T) {
+	m := testManager(t, "")
+	now := time.Now()
+	m.mu.Lock()
+	due, wait := m.takeDueLocked(now)
+	m.mu.Unlock()
+	if len(due) != 0 || wait != -1 {
+		t.Fatalf("empty pool: due=%v wait=%v, want none and -1", due, wait)
+	}
+
+	id := addProxy(t, m, "http://localhost:8080")
+	now = time.Now()
+	m.mu.Lock()
+	due, wait = m.takeDueLocked(now)
+	m.mu.Unlock()
+	if len(due) != 1 || due[0] != id || wait != -1 {
+		t.Fatalf("new enabled node: due=%v wait=%v", due, wait)
+	}
+
+	m.mu.Lock()
+	due, wait = m.takeDueLocked(now)
+	m.mu.Unlock()
+	if len(due) != 0 || wait != 60*time.Second {
+		t.Fatalf("right after dispatch: due=%v wait=%v, want wait 60s", due, wait)
+	}
+
+	m.mu.Lock()
+	due, wait = m.takeDueLocked(now.Add(59 * time.Second))
+	m.mu.Unlock()
+	if len(due) != 0 || wait != time.Second {
+		t.Fatalf("at 59s: due=%v wait=%v, want wait 1s", due, wait)
+	}
+
+	m.mu.Lock()
+	due, wait = m.takeDueLocked(now.Add(60 * time.Second))
+	m.mu.Unlock()
+	if len(due) != 1 || due[0] != id {
+		t.Fatalf("at 60s: due=%v wait=%v, want due", due, wait)
+	}
+
+	m.mu.Lock()
+	for i := range m.data.Nodes {
+		if m.data.Nodes[i].ID == id {
+			m.data.Nodes[i].Enabled = false
+		}
+	}
+	m.requested[id] = true
+	due, _ = m.takeDueLocked(now.Add(120 * time.Second))
+	_, stillRequested := m.requested[id]
+	m.mu.Unlock()
+	if len(due) != 1 || due[0] != id || stillRequested {
+		t.Fatalf("disabled requested: due=%v requested=%v", due, stillRequested)
+	}
+
+	m.mu.Lock()
+	m.requested[id] = true
+	m.checking[id] = true
+	due, wait = m.takeDueLocked(now.Add(180 * time.Second))
+	_, kept := m.requested[id]
+	m.checking[id] = false
+	m.mu.Unlock()
+	if len(due) != 0 || !kept || wait != -1 {
+		t.Fatalf("checking requested: due=%v requested kept=%v wait=%v", due, kept, wait)
+	}
+
+	if got := probeInterval(Settings{IntervalSeconds: 0}); got != time.Second {
+		t.Fatalf("interval 0 = %v want 1s", got)
+	}
+	if got := probeInterval(Settings{IntervalSeconds: 999999}); got != 86400*time.Second {
+		t.Fatalf("interval 999999 = %v want 86400s", got)
+	}
+}
+
+func TestRunWakesForRequestedProbe(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(204)
+	}))
+	defer server.Close()
+	m := testManager(t, "")
+	id := addProxy(t, m, server.URL)
+	s := DefaultSettings()
+	s.URL = "http://health.invalid/"
+	s.IntervalSeconds = 3600
+	s.SuccessThreshold = 1
+	if err := m.Configure(s); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { m.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+
+	deadline := time.After(3 * time.Second)
+	for hits.Load() < 1 {
+		select {
+		case <-deadline:
+			t.Fatal("initial probe did not run")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err := m.RequestCheck(id); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.After(500 * time.Millisecond)
+	for hits.Load() < 2 {
+		select {
+		case <-deadline:
+			t.Fatalf("requested probe did not run within 500ms (hits=%d)", hits.Load())
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
 func TestPeriodicRunRecoversAndStops(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
 	defer server.Close()

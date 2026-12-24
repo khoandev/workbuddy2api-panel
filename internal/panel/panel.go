@@ -149,11 +149,13 @@ type Panel struct {
 	//     面板读状态也不会读到半更新的结果。
 	//   - reloadMissing 是「连续几轮扫描都没见到」的缺席计数：删除要连续
 	//     reloadDeleteConfirm 次确认，避免半写文件/临时移走把账号踢掉。
-	//   - reloadFingerprint 是上次成功重载后的目录内容指纹，轮询据此跳过无变化的轮次。
+	//   - reloadFingerprint 是上次成功重载后的目录内容指纹，与 reloadDirSignature
+	//     一起缓存，轮询据此跳过无变化的轮次。
 	reloadMu            sync.Mutex
 	reloadInterval      time.Duration
 	reloadDeleteConfirm int
 	reloadMissing       map[string]int
+	reloadDirSignature  string
 	reloadFingerprint   string
 	reloadLastAt        time.Time
 	reloadLast          ReloadResult

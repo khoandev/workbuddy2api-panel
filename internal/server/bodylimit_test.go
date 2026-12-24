@@ -7,13 +7,16 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
+	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 )
 
 // TestReadBodyOversizeKnownLength Content-Length 声明超限：直接判 413，limit 如实回报。
@@ -204,5 +207,102 @@ func TestChatValidJSONStillForwarded(t *testing.T) {
 	}
 	if !called {
 		t.Error("合法 JSON 应照旧转发上游")
+	}
+}
+
+func newCapturingUpstream(captured *[]byte) *upstream.Client {
+	return &upstream.Client{
+		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			b, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			*captured = b
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(sseOK)),
+			}, nil
+		})},
+		ChatBaseCN:    "https://fake.example",
+		BillingBaseCN: "https://fake.example",
+	}
+}
+
+func TestChatBOMBodyParsedAndForwardedWithoutBOM(t *testing.T) {
+	var captured []byte
+	h := NewHandler(Config{
+		Pool:     testPoolWith(&auth.Auth{UID: "j3", AccessToken: "at-j3", ExpiresAt: 9999999999}),
+		Upstream: newCapturingUpstream(&captured),
+	})
+	body := "\xef\xbb\xbf\n{\"model\":\"glm-5.2\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body)))
+
+	if rec.Code != 200 {
+		t.Fatalf("code=%d want 200, body=%s", rec.Code, rec.Body)
+	}
+	if !json.Valid(captured) {
+		t.Fatalf("captured body is not valid JSON: %q", captured)
+	}
+	if bytes.HasPrefix(captured, []byte("\xef\xbb\xbf")) {
+		t.Fatalf("captured body still starts with BOM: %q", captured)
+	}
+	if !bytes.Contains(captured, []byte(`"model":"glm-5.2"`)) {
+		t.Fatalf("captured body lost model: %s", captured)
+	}
+}
+
+func TestChatBOMBodyMissingModelGetsAuto(t *testing.T) {
+	var captured []byte
+	h := NewHandler(Config{
+		Pool:     testPoolWith(&auth.Auth{UID: "j4", AccessToken: "at-j4", ExpiresAt: 9999999999}),
+		Upstream: newCapturingUpstream(&captured),
+	})
+	body := "\xef\xbb\xbf{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body)))
+
+	if rec.Code != 200 {
+		t.Fatalf("code=%d want 200, body=%s", rec.Code, rec.Body)
+	}
+	if !bytes.Contains(captured, []byte(`"model":"auto"`)) {
+		t.Fatalf("captured body missing auto model: %s", captured)
+	}
+}
+
+func TestChatValidNonObjectJSONStillForwarded(t *testing.T) {
+	var captured []byte
+	h := NewHandler(Config{
+		Pool:     testPoolWith(&auth.Auth{UID: "j5", AccessToken: "at-j5", ExpiresAt: 9999999999}),
+		Upstream: newCapturingUpstream(&captured),
+	})
+	body := "[]"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body)))
+
+	if rec.Code != 200 {
+		t.Fatalf("code=%d want 200, body=%s", rec.Code, rec.Body)
+	}
+	if string(captured) != body {
+		t.Fatalf("captured body = %q, want %q", captured, body)
+	}
+}
+
+func TestChatWrongTypeModelStillForwarded(t *testing.T) {
+	var captured []byte
+	h := NewHandler(Config{
+		Pool:     testPoolWith(&auth.Auth{UID: "j6", AccessToken: "at-j6", ExpiresAt: 9999999999}),
+		Upstream: newCapturingUpstream(&captured),
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions",
+		strings.NewReader(`{"model":123,"messages":[]}`)))
+
+	if rec.Code != 200 {
+		t.Fatalf("code=%d want 200, body=%s", rec.Code, rec.Body)
+	}
+	if !bytes.Contains(captured, []byte(`"model":"auto"`)) {
+		t.Fatalf("captured body missing auto model: %s", captured)
 	}
 }

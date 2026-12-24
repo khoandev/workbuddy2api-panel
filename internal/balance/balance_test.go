@@ -114,6 +114,35 @@ func TestRollupPrunesOldDays(t *testing.T) {
 	}
 }
 
+func TestRollupThrottledToHourly(t *testing.T) {
+	base := time.Date(2026, 8, 1, 0, 0, 0, 0, time.Local)
+	r := New("")
+	r.points = []Point{{TS: base.Unix(), UID: "u1", Credits: 500}}
+
+	now := base.Add(31 * 24 * time.Hour)
+	r.maybeRollup(now)
+	if len(r.points) != 1 || r.points[0].Day == "" {
+		t.Fatalf("首轮应折叠为日点: %+v", r.points)
+	}
+
+	r.points = append(r.points, Point{TS: base.Add(2 * time.Hour).Unix(), UID: "u1", Credits: 480})
+	r.maybeRollup(now.Add(30 * time.Minute))
+	if len(r.points) != 2 || r.points[0].Day == "" || r.points[1].Day != "" {
+		t.Fatalf("一小时内不应再次折叠: %+v", r.points)
+	}
+
+	r.maybeRollup(now.Add(time.Hour))
+	if len(r.points) != 2 || r.points[0].Day == "" || r.points[0].Credits != 500 ||
+		r.points[1].Day != "2026-08-01" || r.points[1].Credits != 480 {
+		t.Fatalf("满一小时应折叠第二个原始点: %+v", r.points)
+	}
+
+	r.maybeRollup(now.Add(time.Hour))
+	if len(r.points) != 2 || r.points[0].Day == "" || r.points[1].Day == "" || r.points[1].Credits != 480 {
+		t.Fatalf("同一时刻重复调用不应改变状态: %+v", r.points)
+	}
+}
+
 func TestSnapshotSeriesStats(t *testing.T) {
 	now := time.Date(2026, 9, 16, 10, 0, 0, 0, time.Local)
 	r := New("")

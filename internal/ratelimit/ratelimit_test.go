@@ -1,6 +1,9 @@
 package ratelimit
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestParseRate(t *testing.T) {
 	cases := []struct {
@@ -38,6 +41,17 @@ func TestFollowTokenQuota(t *testing.T) {
 		if got := FollowTokenQuota(c.realm); got != c.want {
 			t.Errorf("FollowTokenQuota(%q) = %d, want %d", c.realm, got, c.want)
 		}
+	}
+}
+
+func TestTrackerDefaultRefreshEvery(t *testing.T) {
+	tr := NewTracker(TrackerConfig{})
+	if tr.cfg.RefreshEvery != 2*time.Minute {
+		t.Fatalf("default RefreshEvery = %v, want 2m", tr.cfg.RefreshEvery)
+	}
+	tr2 := NewTracker(TrackerConfig{RefreshEvery: 5 * time.Second})
+	if tr2.cfg.RefreshEvery != 5*time.Second {
+		t.Fatalf("explicit RefreshEvery = %v, want 5s", tr2.cfg.RefreshEvery)
 	}
 }
 
