@@ -246,6 +246,31 @@ func (p *Pool) SetCallPriority(uid string, priority int) bool {
 	return true
 }
 
+// SetCallPriorityMany 批量设置调用优先级（同 SetCallPriority），一次持锁、一次置 dirty；
+// 返回实际命中的账号数（未知 uid 跳过）。用于面板勾选多个账号后统一设置。
+func (p *Pool) SetCallPriorityMany(uids []string, priority int) int {
+	priority = clampCallPriority(priority)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	matched := 0
+	changed := false
+	for _, uid := range uids {
+		e, ok := p.byUID[uid]
+		if !ok {
+			continue
+		}
+		matched++
+		if e.callPriority != priority {
+			e.callPriority = priority
+			changed = true
+		}
+	}
+	if changed {
+		p.dirty.Store(true)
+	}
+	return matched
+}
+
 // SetRemark 设置账号备注（空串 = 清除，幂等）。与 SetGroup 同形：纯管理维度，
 // 不参与选号 / 计费 / 鉴权；落 state.json，跨浏览器保留。
 // 返回 false 表示账号不存在。

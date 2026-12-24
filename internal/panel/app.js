@@ -1631,8 +1631,9 @@ if ($('accGroupActions')) {
   });
 }
 
-/* 选中批量（只做暂停 / 恢复选号）：逐号打已有的单号接口，不新增批量端点（与 #159 的
+/* 选中批量（暂停 / 恢复选号 / 设置优先级）：暂停与恢复逐号打已有的单号接口（与 #159 的
    组内批量同思路）。顺序执行、失败逐个记名；两种动作都影响在线请求，先确认再动手。
+   设置优先级走批量端点，勾选多少号都只发一次请求。
    作用域 = accSel（跨筛选保留的勾选集合），与「组内批量」按当前视图取目标不同。 */
 const SEL_ACT = {
   pause: { verb: '暂停选号', ok: s => !s.paused && !s.disabled },
@@ -1667,6 +1668,27 @@ if ($('accSelBar')) {
     const visSet = new Set(lastVisibleAccounts.map(s => String(s.uid)));
     const outOfView = selected.filter(s => !visSet.has(String(s.uid))).length;
     const tail = outOfView ? '（其中 ' + outOfView + ' 个不在当前视图）' : '';
+    if (act === 'priority') {
+      const sel = $('accSelPrio');
+      const prio = sel ? Number(sel.value) : 0;
+      if (!Number.isInteger(prio) || prio < -1 || prio > 5) {
+        toast('优先级必须在 -1..5 之间', 'err');
+        return;
+      }
+      if (!confirm('将已选 ' + selected.length + ' 个账号的调用优先级设为 ' + prio + tail + '？')) return;
+      try {
+        const r = await api('accounts/priority', {
+          method: 'POST',
+          body: JSON.stringify({ uids: selected.map(s => String(s.uid)), priority: prio }),
+        });
+        const n = Number(r && r.updated) || 0;
+        toast('已设置 ' + n + ' 个账号的调用优先级为 ' + prio +
+          (n < selected.length ? '（' + (selected.length - n) + ' 个账号已不在池里）' : ''),
+          n ? 'ok' : 'warn');
+        loadOverview(true);
+      } catch (e) { toast('批量设置优先级失败：' + e.message, 'err'); }
+      return;
+    }
     if (act === 'pause' || act === 'resume') {
       const targets = selected.filter(SEL_ACT[act].ok);
       const skipped = selected.length - targets.length;

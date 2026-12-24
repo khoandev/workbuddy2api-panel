@@ -40,6 +40,30 @@ func TestCallPriorityHardLayer(t *testing.T) {
 	}
 }
 
+// TestSetCallPriorityMany：面板多选批量设置一次锁内完成，未知 uid 跳过并返回命中数，
+// 批量结果也落 state.json。
+func TestSetCallPriorityMany(t *testing.T) {
+	fp := filepath.Join(t.TempDir(), "state.json")
+	p := New(fp)
+	p.Add(&auth.Auth{UID: "u1"})
+	p.Add(&auth.Auth{UID: "u2"})
+	if n := p.SetCallPriorityMany([]string{"u1", "u2", "nope"}, 4); n != 2 {
+		t.Fatalf("批量设置应命中 2 个账号，实际 %d", n)
+	}
+	for _, uid := range []string{"u1", "u2"} {
+		if st, _ := p.Status(uid); st.CallPriority != 4 {
+			t.Fatalf("%s 优先级应为 4，实际 %d", uid, st.CallPriority)
+		}
+	}
+	p.Flush()
+	p2 := New(fp)
+	p2.Add(&auth.Auth{UID: "u1"})
+	p2.Add(&auth.Auth{UID: "u2"})
+	if st, _ := p2.Status("u2"); st.CallPriority != 4 {
+		t.Fatalf("批量设置重启后应保持 4，实际 %d", st.CallPriority)
+	}
+}
+
 // TestSetCallPriorityPersistsAndClamps：优先级与 created_at 落 state.json 跨重启保留；
 // 越界值在池层夹到 -1..5，未知 uid 返回 false。
 func TestSetCallPriorityPersistsAndClamps(t *testing.T) {

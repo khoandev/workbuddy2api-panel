@@ -3026,18 +3026,22 @@ func TestAppJSAccBatchPauseResume(t *testing.T) {
 	}
 	script := `const fs = require('fs'); const vm = require('vm');
 const src = fs.readFileSync(process.argv[2], 'utf8');
-const s = src.indexOf('/* 选中批量（只做暂停 / 恢复选号）');
+const s = src.indexOf('/* 选中批量（暂停 / 恢复选号 / 设置优先级）');
 const e = src.indexOf('/* ── 模型');
 if (s < 0 || e < 0) throw new Error('sel batch block not found');
-const calls = [], toasts = [], questions = [];
+const calls = [], toasts = [], questions = [], bodies = [];
 let confirmAns = true, rendered = 0;
 const handlers = {};
 const mk = id => ({ addEventListener: (t, fn) => { handlers[id + ':' + t] = fn; } });
-const els = { accSelBar: mk('accSelBar'), accSelAll: mk('accSelAll') };
+const els = { accSelBar: mk('accSelBar'), accSelAll: mk('accSelAll'), accSelPrio: { value: '5' } };
 const ctx = {
-  String, Set, encodeURIComponent,
+  String, Set, Number, JSON, encodeURIComponent,
   $: id => els[id] || null,
-  api: async p => { calls.push(p); return { ok: true }; },
+  api: async (p, opts) => {
+    calls.push(p);
+    bodies.push(opts && opts.body ? opts.body : '');
+    return p === 'accounts/priority' ? { ok: true, updated: 3 } : { ok: true };
+  },
   toast: (m, k) => toasts.push((k || '') + '|' + m),
   confirm: q => { questions.push(q); return confirmAns; },
   loadOverview: () => {},
@@ -3087,10 +3091,23 @@ const btn = act => ({ target: { closest: sel => (sel === 'button[data-sact]' ? {
   // 6) 取消选择：清集合并重画。
   ctx.accSel.add('d'); const before = ctx.accSel.size;
   await bar(btn('clear'));
+  const cleared = before === 2 && ctx.accSel.size === 0 && rendered > 0;
+  // 7) 批量设置优先级：勾选多个账号只发一次批量请求，带完整 uids 与目标优先级。
+  ctx.accSel.clear(); ['a', 'b', 'd'].forEach(u => ctx.accSel.add(u));
+  els.accSelPrio.value = '5';
+  calls.length = 0; toasts.length = 0; questions.length = 0; bodies.length = 0;
+  await bar(btn('priority'));
+  const prioCalls = calls.join(','), prioToast = toasts[0] || '', prioQ = questions[0] || '';
+  let prioBodyOk = false;
+  try {
+    const pb = JSON.parse(bodies[0] || '{}');
+    prioBodyOk = pb.priority === 5 && (pb.uids || []).join(',') === 'a,b,d';
+  } catch (e) {}
   process.stdout.write(JSON.stringify({
     pauseCalls, pauseToast, pauseQ, resumeCalls, keepCalls, keepQ,
     guardCalls, guardToast, guardQ, cancelCalls,
-    cleared: before === 2 && ctx.accSel.size === 0 && rendered > 0,
+    cleared,
+    prioCalls, prioToast, prioQ, prioBodyOk,
   }));
 })();`
 	f, err := os.CreateTemp(t.TempDir(), "acc-batch-*.cjs")
@@ -3115,6 +3132,9 @@ const btn = act => ({ target: { closest: sel => (sel === 'button[data-sact]' ? {
 		`"keepCalls":"accounts/d/pause"`,
 		`将暂停其余 1 个账号，池内只剩 1 个账号参与选号。`,
 		`"guardCalls":0`, `"guardQ":0`, `"cancelCalls":0`, `"cleared":true`,
+		`"prioCalls":"accounts/priority"`, `"prioBodyOk":true`,
+		`"prioToast":"ok|已设置 3 个账号的调用优先级为 5"`,
+		`将已选 3 个账号的调用优先级设为 5？`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("acc batch 输出缺少 %q: %s", want, got)
