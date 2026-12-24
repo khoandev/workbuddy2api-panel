@@ -44,6 +44,7 @@ type checkinStatusAccount struct {
 	WeekCheckinDays int64    `json:"week_checkin_days"`
 	TotalCredits    int64    `json:"total_credits"`
 	CheckinDates    []string `json:"checkin_dates,omitempty"`
+	TotalCheckins   int      `json:"total_checkins"`
 	EndTime         string   `json:"end_time,omitempty"`
 	Err             string   `json:"error,omitempty"`
 }
@@ -142,6 +143,7 @@ func (p *Panel) collectCheckinStatus() []checkinStatusAccount {
 			rows = append(rows, row)
 		}
 	}
+	p.checkinHist.Apply(rows, time.Now())
 	return rows
 }
 

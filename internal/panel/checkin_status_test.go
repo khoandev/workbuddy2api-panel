@@ -2,8 +2,10 @@ package panel
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +18,7 @@ import (
 type checkinStatusFake struct {
 	calls   atomic.Int32
 	failUID string
+	cnDates []string
 }
 
 func (f *checkinStatusFake) handler(w http.ResponseWriter, r *http.Request) {
@@ -36,12 +39,21 @@ func (f *checkinStatusFake) handler(w http.ResponseWriter, r *http.Request) {
 			`"week_checkin_days":0,"total_credits":0,"end_time":"2026-12-31 23:59:59"}}`))
 		return
 	}
-	_, _ = w.Write([]byte(`{"code":0,"msg":"OK","data":{"active":true,"today_checked_in":true,` +
-		`"streak_days":3,"daily_credit":100,"today_credit":100,"checkin_dates":["2026-12-24","2026-12-23"],` +
-		`"week_checkin_days":2,"total_credits":300,"end_time":"2026-12-31 23:59:59"}}`))
+	dates := []string{"2026-12-24", "2026-12-23"}
+	if f.cnDates != nil {
+		dates = f.cnDates
+	}
+	rawDates, _ := json.Marshal(dates)
+	_, _ = fmt.Fprintf(w, `{"code":0,"msg":"OK","data":{"active":true,"today_checked_in":true,`+
+		`"streak_days":3,"daily_credit":100,"today_credit":100,"checkin_dates":%s,`+
+		`"week_checkin_days":2,"total_credits":300,"end_time":"2026-12-31 23:59:59"}}`, rawDates)
 }
 
 func newCheckinStatusPanel(t *testing.T, f *checkinStatusFake) *Panel {
+	return newCheckinStatusPanelAt(t, f, "")
+}
+
+func newCheckinStatusPanelAt(t *testing.T, f *checkinStatusFake, historyFile string) *Panel {
 	t.Helper()
 	useRealmForTest(t)
 	srv := httptest.NewServer(http.HandlerFunc(f.handler))
@@ -55,7 +67,7 @@ func newCheckinStatusPanel(t *testing.T, f *checkinStatusFake) *Panel {
 	p := pool.New("")
 	p.Add(testRealmAuth(t, "cn-1", "cn"))
 	p.Add(testRealmAuth(t, "global-1", "global"))
-	return New(Config{Pool: p, Upstream: up})
+	return New(Config{Pool: p, Upstream: up, CheckinHistoryFile: historyFile})
 }
 
 func getCheckinStatusJSON(t *testing.T, p *Panel, url string) map[string]any {
@@ -101,10 +113,16 @@ func TestTasksCheckinStatusIncludesGlobalAndHistory(t *testing.T) {
 	if len(dates) != 2 || dates[0] != "2026-12-24" || dates[1] != "2026-12-23" {
 		t.Fatalf("checkin_dates mismatch: %+v", cn["checkin_dates"])
 	}
+	if cn["total_checkins"].(float64) != 2 {
+		t.Fatalf("cn total_checkins=%v want 2", cn["total_checkins"])
+	}
 	global := checkinRowOf(out, "global-1")
 	if global == nil || global["realm"] != "global" || global["active"] != true ||
 		global["today_checked_in"] != false || global["daily_credit"].(float64) != 50 {
 		t.Fatalf("global row mismatch: %+v", global)
+	}
+	if global["total_checkins"].(float64) != 0 {
+		t.Fatalf("global total_checkins=%v want 0", global["total_checkins"])
 	}
 	if f.calls.Load() != 2 {
 		t.Fatalf("upstream calls=%d want 2", f.calls.Load())
@@ -172,5 +190,47 @@ func TestTasksCheckinStatusIsolatesAccountFailureAndSkipsUnsupported(t *testing.
 	}
 	if f.calls.Load() != 2 {
 		t.Fatalf("unsupported accounts must not hit upstream: calls=%d", f.calls.Load())
+	}
+}
+
+func TestTasksCheckinStatusPersistsAndMergesHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "checkin-history.json")
+
+	var f1 checkinStatusFake
+	p1 := newCheckinStatusPanelAt(t, &f1, path)
+	out := getCheckinStatusJSON(t, p1, "/panel/api/tasks/checkin")
+	cn := checkinRowOf(out, "cn-1")
+	if cn == nil || cn["total_checkins"].(float64) != 2 {
+		t.Fatalf("first round history=%+v want total_checkins=2", cn)
+	}
+
+	// New process (same file) sees only one new upstream date; merged history
+	// must retain the old dates and include the new one.
+	f2 := checkinStatusFake{cnDates: []string{"2026-12-25"}}
+	p2 := newCheckinStatusPanelAt(t, &f2, path)
+	out = getCheckinStatusJSON(t, p2, "/panel/api/tasks/checkin")
+	cn = checkinRowOf(out, "cn-1")
+	if cn == nil || cn["total_checkins"].(float64) != 3 {
+		t.Fatalf("merged history=%+v want total_checkins=3", cn)
+	}
+	dates, _ := cn["checkin_dates"].([]any)
+	if len(dates) != 3 || dates[0] != "2026-12-25" || dates[1] != "2026-12-24" || dates[2] != "2026-12-23" {
+		t.Fatalf("merged dates mismatch: %+v", dates)
+	}
+
+	// Upstream failure still returns persisted history/count alongside error.
+	f3 := checkinStatusFake{failUID: "cn-1"}
+	p3 := newCheckinStatusPanelAt(t, &f3, path)
+	out = getCheckinStatusJSON(t, p3, "/panel/api/tasks/checkin")
+	cn = checkinRowOf(out, "cn-1")
+	if cn == nil || cn["error"] == nil || cn["error"] == "" {
+		t.Fatalf("failed refresh should report error: %+v", cn)
+	}
+	if cn["total_checkins"].(float64) != 3 {
+		t.Fatalf("failed refresh lost total_checkins: %+v", cn)
+	}
+	dates, _ = cn["checkin_dates"].([]any)
+	if len(dates) != 3 || dates[0] != "2026-12-25" {
+		t.Fatalf("failed refresh lost persisted dates: %+v", cn)
 	}
 }

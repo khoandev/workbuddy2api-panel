@@ -593,7 +593,7 @@ $('btnLogout').onclick = () => {
 };
 
 /* ── 路由 ─────────────────────────────────────────────────────────── */
-const TITLES = { accounts: '账号池', proxies: '代理池', usage: '用量', packages: '积分构成', balhist: '余额趋势', quotascan: '额度扫描', taskscenter: '任务中心', models: '模型与档位', agents: '客户端接入', config: '配置', events: '运行日志', logs: '运行日志', modelrules: '模型规则', modellimits: '模型限流映射' };
+const TITLES = { accounts: '账号池', proxies: '代理池', usage: '用量', packages: '积分构成', balhist: '余额趋势', quotascan: '额度扫描', taskscenter: '任务中心', checkin: '每日签到', models: '模型与档位', agents: '客户端接入', config: '配置', events: '运行日志', logs: '运行日志', modelrules: '模型规则', modellimits: '模型限流映射' };
 function go(v) {
   if (v === 'events') {
     v = 'logs';
@@ -627,6 +627,7 @@ function go(v) {
     // 挂在那里会让用户选的刷新间隔与「关」全部失效（见 startLiveTasks）。
     startLiveTasks();
   }
+  if (v === 'checkin') startCheckinStatus();
 }
 document.querySelectorAll('.nav a').forEach(a => a.onclick = e => { e.preventDefault(); go(a.dataset.view); history.replaceState(null, '', '#' + a.dataset.view); });
 /* 首次进入延到本轮脚本求值之后再 go()。
@@ -3898,7 +3899,6 @@ function liveVisible() { return view === 'taskscenter' && !(typeof document !== 
 function liveTasksTick() {
   if (!liveVisible()) return;
   loadLiveTasks(false);
-  loadCheckinStatus(false);
 }
 let liveVisBound = false;
 function startLiveTasks() {
@@ -3906,12 +3906,11 @@ function startLiveTasks() {
   // 没有 document 的沙箱里求值，顶层绑定会直接 ReferenceError。
   if (!liveVisBound && typeof document !== 'undefined' && document.addEventListener) {
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && view === 'taskscenter') { loadLiveTasks(false); loadCheckinStatus(false); }
+      if (!document.hidden && view === 'taskscenter') loadLiveTasks(false);
     });
     liveVisBound = true;
   }
   loadLiveTasks(false);
-  loadCheckinStatus(false);
   if (liveTimer) clearInterval(liveTimer);
   liveTimer = null;
   if (liveEvery > 0) liveTimer = setInterval(liveTasksTick, liveEvery * 1000);
@@ -3944,23 +3943,47 @@ if ($('liveList')) {
    refresh). Upstream today_checked_in covers check-ins from the official client
    as well; local checkin_done covers check-ins issued by this gateway. */
 let checkinStatusLoading = false, checkinStatusRetry = null, checkinStatusLastKey = '';
+let checkinTimer = null, checkinVisBound = false;
+const CHECKIN_EVERY_MS = 120000;
+function checkinVisible() { return view === 'checkin' && !(typeof document !== 'undefined' && document.hidden); }
+function checkinStatusTick() {
+  if (!checkinVisible()) return;
+  loadCheckinStatus(false);
+}
+function startCheckinStatus() {
+  if (!checkinVisBound && typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && view === 'checkin') loadCheckinStatus(false);
+    });
+    checkinVisBound = true;
+  }
+  loadCheckinStatus(false);
+  if (checkinTimer) clearInterval(checkinTimer);
+  checkinTimer = setInterval(checkinStatusTick, CHECKIN_EVERY_MS);
+}
 function checkinStatusInfo(a) {
   if (a.error) return { label: '查询失败', cls: 'bad', detail: a.error };
   if (a.today_checked_in || a.checkin_done) return { label: '今日已签到', cls: 'ok', detail: '今天已完成签到' };
   if (!a.active) return { label: '活动未开启', cls: 'mute', detail: '签到活动当前未开启或已结束' };
   return { label: '今日未签到', cls: 'warn', detail: '今天还没有签到' };
 }
+function checkinTotal(a) {
+  const n = Number(a && a.total_checkins);
+  if (Number.isFinite(n) && n >= 0) return n;
+  return ((a && a.checkin_dates) || []).length;
+}
 function checkinStatusSummary(accts, d) {
   if (!accts.length) return '';
-  let checked = 0, unchecked = 0, closed = 0, failed = 0;
+  let checked = 0, unchecked = 0, closed = 0, failed = 0, total = 0;
   accts.forEach(a => {
+    total += checkinTotal(a);
     const info = checkinStatusInfo(a);
     if (info.cls === 'ok') checked++;
     else if (info.cls === 'warn') unchecked++;
     else if (info.cls === 'mute') closed++;
     else failed++;
   });
-  const parts = [accts.length + ' 个账号', checked + ' 已签到'];
+  const parts = [accts.length + ' 个账号', '累计 ' + total + ' 次', checked + ' 已签到'];
   if (unchecked) parts.push(unchecked + ' 未签到');
   if (closed) parts.push(closed + ' 未开启');
   if (failed) parts.push(failed + ' 查询失败');
@@ -3969,8 +3992,8 @@ function checkinStatusSummary(accts, d) {
   return parts.join(' · ');
 }
 function checkinStatusDetails(a) {
-  if (a.error) return '';
-  const parts = [];
+  const parts = ['累计签到 ' + checkinTotal(a) + ' 次'];
+  if (a.error) return parts.join(' · ');
   if (a.streak_days) parts.push('连续 ' + a.streak_days + ' 天');
   if (a.week_checkin_days) parts.push('本周 ' + a.week_checkin_days + ' 天');
   if (a.daily_credit) parts.push('每日 ' + a.daily_credit + ' 积分');
@@ -4026,8 +4049,8 @@ async function loadCheckinStatus(fresh) {
     renderCheckinStatus(d);
     // A slow first round returns refreshing=true with an empty snapshot; retry
     // shortly instead of waiting a full polling interval.
-    if (d && d.refreshing && liveVisible()) {
-      checkinStatusRetry = setTimeout(() => { checkinStatusRetry = null; if (liveVisible()) loadCheckinStatus(false); }, 8000);
+    if (d && d.refreshing && checkinVisible()) {
+      checkinStatusRetry = setTimeout(() => { checkinStatusRetry = null; if (checkinVisible()) loadCheckinStatus(false); }, 8000);
     }
   } catch (e) {
     const note = $('checkinStatusNote');

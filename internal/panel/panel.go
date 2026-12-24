@@ -116,6 +116,9 @@ type Config struct {
 	// ErrorAckFile 错误汇总「确认」状态文件（服务端持久化，跨浏览器一致）。
 	// 空 = 仅内存（进程重启后确认状态丢失）。
 	ErrorAckFile string
+	// CheckinHistoryFile persists merged check-in dates and the last successful
+	// activity snapshot per account. Empty = memory only.
+	CheckinHistoryFile string
 	// Balance 余额趋势采样记录器（nil = 该视图返回 501）
 	Balance *balance.Recorder
 	// ModelFallback 模型降级路由表（读 live 快照，支持热更）。nil = 未配置。
@@ -222,6 +225,8 @@ type Panel struct {
 	taskLive liveCache
 	// checkinStatus 每日签到状态与历史快照（checkin_status.go）。
 	checkinStatus checkinStatusCache
+	// checkinHist merged check-in dates/snapshot persistence (checkin_history.go).
+	checkinHist *checkinHistoryStore
 }
 
 // SetGrowthConcurrency 设置排程轮次的账号间并发（1-4；<=0 视为默认 1）。面板保存配置时热改。
@@ -308,13 +313,14 @@ func New(cfg Config) *Panel {
 		cfg.RedisMode = "noop"
 	}
 	p := &Panel{
-		cfg:      cfg,
-		mux:      http.NewServeMux(),
-		started:  time.Now(),
-		logs:     NewRing(500),
-		logins:   map[string]loginSession{},
-		errAcks:  NewErrorAckStore(cfg.ErrorAckFile),
-		errCache: map[string]*errSummaryCache{},
+		cfg:         cfg,
+		mux:         http.NewServeMux(),
+		started:     time.Now(),
+		logs:        NewRing(500),
+		logins:      map[string]loginSession{},
+		errAcks:     NewErrorAckStore(cfg.ErrorAckFile),
+		errCache:    map[string]*errSummaryCache{},
+		checkinHist: newCheckinHistoryStore(cfg.CheckinHistoryFile),
 		// 热重载（issue #199）：默认 2 次连续缺席才删；间隔由 main 按 config 注入。
 		reloadDeleteConfirm: 2,
 		reloadMissing:       map[string]int{},

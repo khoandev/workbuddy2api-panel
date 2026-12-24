@@ -1438,6 +1438,9 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
       <li><a href="#taskscenter" data-view="taskscenter" title="任务中心">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.5" y="2.5" width="11" height="11" rx="2.5"/><path d="M5.5 8.2 7.2 9.9l3.3-3.6"/></svg>
         任务中心</a></li>
+      <li><a href="#checkin" data-view="checkin" title="每日签到">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.5" y="3" width="11" height="10.5" rx="2"/><path d="M5.2 1.8v2.4M10.8 1.8v2.4M2.8 6.3h10.4M5.8 9.5l1.5 1.5 2.9-3.1"/></svg>
+        每日签到</a></li>
       <li class="nav-sec">模型与路由</li>
       <li><a href="#models" data-view="models" title="模型与档位">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2.5" width="5" height="5" rx="1.2"/><rect x="9" y="2.5" width="5" height="5" rx="1.2"/><rect x="2" y="9" width="5" height="5" rx="1.2"/><path d="M9.5 11.5h4M11.5 9.5v4"/></svg>
@@ -1774,21 +1777,6 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         <div id="liveList"></div>
       </div>
 
-      <!-- 每日签到：逐账号展示今日是否已签到、活动是否开启与签到历史（只读，不触发签到）。 -->
-      <div class="box">
-        <header>
-          <h3>每日签到 <span class="hint" id="checkinStatusSummary"></span></h3>
-          <span class="grow"></span>
-          <button class="xs" id="btnCheckinStatusReload" title="查询每个账号的签到活动状态与签到历史（只读，不发起签到）">立即刷新</button>
-        </header>
-        <div class="state" id="checkinStatusNote">读取每个账号今日是否已签到、活动是否开启，以及已签到日期（只读，不发起签到）。</div>
-        <div class="tc-empty" id="checkinStatusEmpty" style="display:none">
-          <div class="t">还没有签到状态</div>
-          <div class="d">点「立即刷新」拉一次。</div>
-        </div>
-        <div id="checkinStatusList"></div>
-      </div>
-
       <div class="box">
         <header>
           <h3>成长任务 <span class="hint" id="tcSummary"></span></h3>
@@ -1820,6 +1808,23 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         <div id="qcList"></div>
       </div>
 
+    </section>
+
+    <!-- 每日签到：独立页面，逐账号展示今日是否已签到、活动是否开启、累计次数与签到历史（只读，不触发签到）。 -->
+    <section class="view" id="view-checkin" hidden>
+      <div class="box">
+        <header>
+          <h3>每日签到 <span class="hint" id="checkinStatusSummary"></span></h3>
+          <span class="grow"></span>
+          <button class="xs" id="btnCheckinStatusReload" title="查询每个账号的签到活动状态与签到历史（只读，不发起签到）">立即刷新</button>
+        </header>
+        <div class="state" id="checkinStatusNote">读取每个账号今日是否已签到、活动是否开启、累计签到次数与已签到日期（只读，不发起签到）。</div>
+        <div class="tc-empty" id="checkinStatusEmpty" style="display:none">
+          <div class="t">还没有签到状态</div>
+          <div class="d">点「立即刷新」拉一次。</div>
+        </div>
+        <div id="checkinStatusList"></div>
+      </div>
     </section>
 
     <!-- 模型与档位 -->

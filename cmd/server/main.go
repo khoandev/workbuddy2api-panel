@@ -673,7 +673,9 @@ func main() {
 		ProbeFile: stateSibling(cfg.StateFile, "output_probes.json"),
 		// 错误汇总「确认」状态（服务端持久化，跨浏览器一致）。
 		ErrorAckFile: stateSibling(cfg.StateFile, "panel-error-acks.json"),
-		ConfigPath:   storage.DisplayPath(*cfgPath),
+		// 签到历史与最近一次成功状态（按账号合并，走 storage，PG 模式落 PostgreSQL）。
+		CheckinHistoryFile: stateSibling(cfg.StateFile, "checkin-history.json"),
+		ConfigPath:         storage.DisplayPath(*cfgPath),
 		LoadConfig: func() (any, error) {
 			return Load(*cfgPath)
 		},
