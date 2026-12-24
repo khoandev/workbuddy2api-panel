@@ -3997,6 +3997,7 @@ if ($('liveList')) {
    refresh). Upstream today_checked_in covers check-ins from the official client
    as well; local checkin_done covers check-ins issued by this gateway. */
 let checkinStatusLoading = false, checkinStatusRetry = null, checkinStatusLastKey = '';
+let checkinStatusAccounts = [], checkinStatusBatching = false;
 let checkinTimer = null, checkinVisBound = false;
 const CHECKIN_EVERY_MS = 120000;
 function checkinVisible() { return view === 'checkin' && !(typeof document !== 'undefined' && document.hidden); }
@@ -4011,7 +4012,7 @@ function startCheckinStatus() {
     });
     checkinVisBound = true;
   }
-  loadCheckinStatus(false);
+  loadCheckinStatus(true);
   if (checkinTimer) clearInterval(checkinTimer);
   checkinTimer = setInterval(checkinStatusTick, CHECKIN_EVERY_MS);
 }
@@ -4057,6 +4058,7 @@ function checkinStatusDetails(a) {
 function renderCheckinStatus(d) {
   const list = $('checkinStatusList'), empty = $('checkinStatusEmpty'), note = $('checkinStatusNote');
   const accts = (d && d.accounts) || [];
+  checkinStatusAccounts = accts;
   if (note) note.hidden = true;
   const summary = $('checkinStatusSummary');
   if (summary) summary.textContent = checkinStatusSummary(accts, d);
@@ -4115,6 +4117,39 @@ async function loadCheckinStatus(fresh) {
   }
 }
 if ($('btnCheckinStatusReload')) $('btnCheckinStatusReload').onclick = () => loadCheckinStatus(true);
+function checkinStatusTargets() {
+  return checkinStatusAccounts.filter(a => a && a.uid && !a.error && a.active && !a.today_checked_in && !a.checkin_done);
+}
+async function runCheckinStatusAll() {
+  if (checkinStatusBatching) return;
+  const btn = $('btnCheckinStatusAll');
+  const targets = checkinStatusTargets();
+  if (!targets.length) { toast('没有需要签到的账号（只对今日未签到且活动开启的账号签到）', 'warn'); return; }
+  checkinStatusBatching = true;
+  if (btn) btn.disabled = true;
+  let ok = 0, already = 0, skippedN = 0;
+  const bad = [];
+  try {
+    for (const a of targets) {
+      const name = remarkText(a.uid, a.nickname || String(a.uid).slice(0, 8));
+      try {
+        const r = await api('accounts/' + encodeURIComponent(a.uid) + '/checkin', { method: 'POST' });
+        const c = checkinBatchResult(r);
+        if (c.already) { already++; continue; }
+        if (c.skipped) { skippedN++; continue; }
+        if (!c.ok) { bad.push(name + '：' + c.text); continue; }
+        ok++;
+      } catch (e) { bad.push(name + '：' + e.message); }
+    }
+  } finally {
+    checkinStatusBatching = false;
+    if (btn) btn.disabled = false;
+  }
+  const tail = bad.length ? '，失败 ' + bad.length + ' 个（' + bad[0] + '）' : '';
+  toast('全部签到：新签到 ' + ok + ' 个' + (already ? '，今日已签 ' + already + ' 个' : '') + (skippedN ? '，不适用 ' + skippedN + ' 个' : '') + tail, bad.length ? 'warn' : 'ok');
+  await loadCheckinStatus(true);
+}
+if ($('btnCheckinStatusAll')) $('btnCheckinStatusAll').onclick = runCheckinStatusAll;
 
 async function loadTasks(silent) {
   if (!taskUID) return;

@@ -1836,6 +1836,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         <header>
           <h3>每日签到 <span class="hint" id="checkinStatusSummary"></span></h3>
           <span class="grow"></span>
+          <button class="xs primary" id="btnCheckinStatusAll" title="对今日未签到且活动开启的账号逐个签到（已签到/未开启/查询失败跳过），完成后自动刷新数据">全部签到</button>
           <button class="xs" id="btnCheckinStatusReload" title="查询每个账号的签到活动状态与签到历史（只读，不发起签到）">立即刷新</button>
         </header>
         <div class="state" id="checkinStatusNote">读取每个账号今日是否已签到、活动是否开启、累计签到次数与已签到日期（只读，不发起签到）。</div>

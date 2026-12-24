@@ -1652,6 +1652,7 @@ func (p *Panel) accountCheckin(w http.ResponseWriter, r *http.Request) {
 		if receipt.State == upstream.CheckinChecked || receipt.State == upstream.CheckinAlready {
 			p.cfg.Pool.NoteCheckinDone(uid)
 			checkinDone = true
+			p.invalidateCheckinStatus()
 		}
 		// 积分只取上游这次真实发放的数：already 没发、失败没发，都不能给数字。
 		if receipt.State == upstream.CheckinChecked && receipt.CreditKnown {
@@ -1794,6 +1795,7 @@ func (p *Panel) checkinAll(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer p.finishBatch()
 		p.cfg.Scheduler.RunCheckinNow()
+		p.invalidateCheckinStatus()
 	}()
 	log.Printf("panel: 手动全量签到已触发（含猫猫旅行）")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": true})

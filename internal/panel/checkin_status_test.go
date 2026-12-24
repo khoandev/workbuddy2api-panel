@@ -146,12 +146,18 @@ func TestTasksCheckinStatusCacheAndFreshFloor(t *testing.T) {
 	if out["cached"] != true || f.calls.Load() != 2 {
 		t.Fatalf("fresh inside floor should reuse cache: cached=%v calls=%d", out["cached"], f.calls.Load())
 	}
+	// 签到写入后缓存作废：即使还在 fresh floor 内也要重新查询上游。
+	p.invalidateCheckinStatus()
+	out = getCheckinStatusJSON(t, p, "/panel/api/tasks/checkin?fresh=1")
+	if out["cached"] != false || f.calls.Load() != 4 {
+		t.Fatalf("invalidate should force a fresh round: cached=%v calls=%d", out["cached"], f.calls.Load())
+	}
 
 	old := checkinStatusFreshFloor
 	checkinStatusFreshFloor = 0
 	t.Cleanup(func() { checkinStatusFreshFloor = old })
 	out = getCheckinStatusJSON(t, p, "/panel/api/tasks/checkin?fresh=1")
-	if out["cached"] != false || f.calls.Load() != 4 {
+	if out["cached"] != false || f.calls.Load() != 6 {
 		t.Fatalf("fresh past floor should query upstream: cached=%v calls=%d", out["cached"], f.calls.Load())
 	}
 }

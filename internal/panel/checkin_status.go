@@ -56,6 +56,7 @@ type checkinStatusCache struct {
 	at      time.Time
 	rows    []checkinStatusAccount
 	running chan struct{}
+	dirty   bool
 }
 
 // checkinStatusSnapshot returns the cached snapshot and starts a background
@@ -72,7 +73,13 @@ func (p *Panel) checkinStatusSnapshot(fresh bool) (rows []checkinStatusAccount, 
 		go func() {
 			rows := p.collectCheckinStatus()
 			c.mu.Lock()
-			c.rows, c.at, c.running = rows, time.Now(), nil
+			at := time.Now()
+			if c.dirty {
+				// 本轮查询期间发生了签到写入：这轮结果可能早于签到，年龄归零让下一次读取重新拉取。
+				at = time.Time{}
+				c.dirty = false
+			}
+			c.rows, c.at, c.running = rows, at, nil
 			c.mu.Unlock()
 			close(done)
 		}()
@@ -92,6 +99,19 @@ func (p *Panel) checkinStatusSnapshot(fresh bool) (rows []checkinStatusAccount, 
 	rows, at, refreshing = c.rows, c.at, c.running != nil
 	c.mu.Unlock()
 	return rows, at, waited, refreshing
+}
+
+// invalidateCheckinStatus marks the cached snapshot stale. Call after a
+// check-in changes an account's state so the next read re-queries upstream
+// instead of serving pre-check-in data (even inside the fresh floor).
+func (p *Panel) invalidateCheckinStatus() {
+	c := &p.checkinStatus
+	c.mu.Lock()
+	c.at = time.Time{}
+	if c.running != nil {
+		c.dirty = true
+	}
+	c.mu.Unlock()
 }
 
 // tasksCheckinStatus handles GET /panel/api/tasks/checkin?fresh=1.

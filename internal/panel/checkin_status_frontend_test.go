@@ -42,13 +42,44 @@ func TestAppJSCheckinStatusCard(t *testing.T) {
 `)
 }
 
+// Check-in all must only call accounts that are active and not yet checked in
+// today (skipping checked/closed/error rows), then refresh the status data.
+func TestAppJSCheckinAllTargetsUncheckedOnly(t *testing.T) {
+	runLiveNode(t, "checkin-all", `
+  vm.runInContext(slice('function checkinResultNote(', 'function taskOutcomeStatus('), ctx);
+  const toasts = [];
+  ctx.toast = (m, k) => toasts.push({m, k});
+  const checkinCalls = [];
+  ctx.api = path => {
+    calls.push(path);
+    if (path.startsWith('tasks/checkin')) return Promise.resolve({age_sec: 1, accounts: [
+      {uid: 'un1', nickname: 'Un1', realm: 'cn', active: true, today_checked_in: false},
+      {uid: 'un2', nickname: 'Un2', realm: 'global', active: true, today_checked_in: false},
+      {uid: 'done', nickname: 'Done', realm: 'cn', active: true, today_checked_in: true},
+      {uid: 'closed', nickname: 'Closed', realm: 'cn', active: false, today_checked_in: false},
+      {uid: 'err', nickname: 'Err', realm: 'cn', error: 'token expired'},
+    ]});
+    checkinCalls.push(path);
+    if (path.includes('/un2/')) return Promise.resolve({checkin_state: 'already', checkin_done: true, credits: 10});
+    return Promise.resolve({checkin_state: 'checked', checkin_done: true, checkin_credit: 100, credits: 110});
+  };
+  vm.runInContext("view = 'checkin'", ctx);
+  await vm.runInContext('loadCheckinStatus(true)', ctx); await flush();
+  checkinCalls.length = 0;
+  await vm.runInContext('runCheckinStatusAll()', ctx); await flush();
+  assert.deepStrictEqual(checkinCalls, ['accounts/un1/checkin', 'accounts/un2/checkin'], 'only unchecked active accounts: ' + checkinCalls);
+  assert(toasts[0].m.includes('新签到 1 个') && toasts[0].m.includes('今日已签 1 个'), toasts[0].m);
+  assert(calls.includes('tasks/checkin?fresh=1'), 'must refresh status after batch: ' + calls);
+`)
+}
+
 // Entering the standalone check-in page starts its own refresh. Navigating to
 // taskscenter must not request check-in status.
 func TestAppJSCheckinViewStartsOwnRefresh(t *testing.T) {
 	runLiveNode(t, "checkin-view", `
   ctx.api = path => { calls.push(path); return Promise.resolve({accounts: []}); };
   vm.runInContext("go('checkin')", ctx); await flush();
-  assert(calls.includes('tasks/checkin'), 'entering checkin page must load status: ' + calls);
+  assert(calls.includes('tasks/checkin?fresh=1'), 'entering checkin page must load fresh status: ' + calls);
   assert.strictEqual(timers.size, 1, 'checkin page should own one refresh timer');
 
   calls.length = 0;
@@ -67,6 +98,7 @@ func TestCheckinViewIsStandalone(t *testing.T) {
 		`data-view="checkin"`,
 		`id="view-checkin"`,
 		`id="checkinStatusList"`,
+		`id="btnCheckinStatusAll"`,
 		`id="btnCheckinStatusReload"`,
 	} {
 		if !strings.Contains(html, want) {
