@@ -318,7 +318,6 @@
     '条样本': 'samples',
     '条账号状态': 'account statuses',
     '次': 'times',
-    '张': 'cards',
     '批': 'batches',
     '行': 'rows',
     '列': 'column',
@@ -1042,14 +1041,15 @@
     '（/v2/chat/busy 实时；服务端偶发无数据，同一批重查可能变）': ' (/v2/chat/busy live; the server occasionally has no data, so a repeat check may change)',
     '，账号内串行）。': ', serial within an account).',
     '含真实对话的任务耗时较长，确认继续？': 'Tasks containing real conversations take longer. Continue?',
-    '后重试': ' then retry',
+    ' 后重试': ' then retry',
     '当前：跟随系统，点击切换（跟随系统 → 浅色 → 深色）': 'Current: System, click to switch (System → Light → Dark)',
     '跟随系统，点击切换': 'System, click to switch',
     '跟随系统（当前：': 'System (current: ',
     '余额已更新：': 'Balance updated: ',
     '预计 ': 'Eta ',
     '已选 ': 'Selected ',
-    '出口：': 'Exit: '
+    '出口：': 'Exit: ',
+    '直连': 'Direct'
   });
 
   // Keys are normalized (trimmed, single-spaced) before sorting so curated
@@ -1071,46 +1071,54 @@
     [/domestic version/g, 'CN'],
     [/international version/g, 'Global'],
     [/all accounts full/g, 'all accounts full'],
+    [/\s+([),.;:!?])/g, '$1'],
     [/\s{2,}/g, ' ']
   ];
 
   var keys = Object.keys(DICT).sort(function (a, b) { return b.length - a.length; });
-  // Substitution-only entries: punctuation and very short fragments are useful
-  // after exact lookup but should not be fed into the smart spacing pass in
-  // arbitrary order more than once. Keep the full table for exact matching.
   var exact = Object.create(null);
   keys.forEach(function (k) { exact[k] = DICT[k]; });
+
+  // Phrase substitution must not split words on ambiguous single characters
+  // (e.g. a person's name containing "张" or a lone "条"). Single-char entries
+  // remain available to exact lookup only; a small allowlist covers counters
+  // and units that commonly appear between a number and a noun.
+  var ONE_CHAR_PHRASES = {
+    '万': 1, '亿': 1, '条': 1, '次': 1, '天': 1, '时': 1, '分': 1, '秒': 1,
+    '批': 1, '行': 1, '域': 1, '券': 1, '项': 1,
+    '：': 1, '，': 1, '。': 1, '、': 1, '；': 1, '！': 1, '？': 1,
+    '（': 1, '）': 1, '「': 1, '」': 1, '《': 1, '》': 1, '“': 1, '”': 1,
+    '…': 1, '—': 1, '·': 1
+  };
+  var phraseKeys = keys.filter(function (k) {
+    return k.length > 1 || ONE_CHAR_PHRASES[k] === 1;
+  });
+  function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+  var phraseRe = phraseKeys.length
+    ? new RegExp(phraseKeys.map(escapeRe).join('|'), 'g')
+    : null;
+  var ALNUM = /[A-Za-z0-9]/;
 
   function normalize(s) {
     return String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
   }
 
-  function replaceSmart(text, key, val) {
-    var out = '';
-    var i = 0;
-    var j;
-    while ((j = text.indexOf(key, i)) >= 0) {
-      out += text.slice(i, j);
-      var prev = out.length ? out.charAt(out.length - 1) : '';
-      var next = text.charAt(j + key.length);
-      var rep = val;
-      if (prev && /[A-Za-z0-9]/.test(prev) && /^[A-Za-z0-9]/.test(rep)) rep = ' ' + rep;
-      if (next && /[A-Za-z0-9]/.test(next) && /[A-Za-z0-9]$/.test(rep)) rep = rep + ' ';
-      out += rep;
-      i = j + key.length;
-    }
-    return out + text.slice(i);
-  }
-
   function translateCore(core) {
     if (!core || !CJK.test(core)) return core;
     if (Object.prototype.hasOwnProperty.call(exact, core)) return exact[core];
-    var out = core;
-    for (var i = 0; i < keys.length; i++) {
-      var k = keys[i];
-      if (out.indexOf(k) >= 0) out = replaceSmart(out, k, DICT[k]);
-    }
-    return out;
+    if (!phraseRe) return core;
+    phraseRe.lastIndex = 0;
+    return core.replace(phraseRe, function (m, offset, whole) {
+      var val = DICT[m];
+      if (val == null) return m;
+      var prev = offset > 0 ? whole.charAt(offset - 1) : '';
+      var next = offset + m.length < whole.length ? whole.charAt(offset + m.length) : '';
+      var pre = '';
+      var suf = '';
+      if (/^[A-Za-z0-9]/.test(val) && prev && (ALNUM.test(prev) || CJK.test(prev))) pre = ' ';
+      if (/[A-Za-z0-9]$/.test(val) && next && ALNUM.test(next)) suf = ' ';
+      return pre + val + suf;
+    });
   }
 
   function tr(s) {
