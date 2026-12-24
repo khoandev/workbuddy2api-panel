@@ -335,6 +335,8 @@ func (p *Panel) Logs() *Ring { return p.logs }
 func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/{$}", p.index)
 	p.mux.HandleFunc("GET /panel/theme.js", p.themeScript)
+	p.mux.HandleFunc("GET /panel/i18n-en.js", p.i18nEnScript)
+	p.mux.HandleFunc("GET /panel/i18n.js", p.i18nScript)
 	p.mux.HandleFunc("GET /panel/app.js", p.appScript)
 	p.mux.HandleFunc("GET /panel/api/overview", p.overview)
 	// 账号目录热重载（issue #199）：脚本/编排服务的确定性入口；后台轮询走同一实现。
@@ -448,9 +450,11 @@ func (p *Panel) routes() {
 
 // publicPanelPaths 免鉴权的精确路径：静态页面与脚本本身不含秘密，其余一律要密钥。
 var publicPanelPaths = map[string]struct{}{
-	"/panel/":         {},
-	"/panel/theme.js": {},
-	"/panel/app.js":   {},
+	"/panel/":           {},
+	"/panel/theme.js":   {},
+	"/panel/i18n-en.js": {},
+	"/panel/i18n.js":    {},
+	"/panel/app.js":     {},
 }
 
 // ServeHTTP 统一入口：先写安全响应头再分发，保证页面、静态资源、API

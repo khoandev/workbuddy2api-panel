@@ -23,6 +23,12 @@ var indexHTMLRaw []byte
 //go:embed theme.js
 var themeJS []byte
 
+//go:embed i18n-en.js
+var i18nEnJS []byte
+
+//go:embed i18n.js
+var i18nJS []byte
+
 //go:embed app.js
 var appJS []byte
 
@@ -49,6 +55,8 @@ func fingerprint(b []byte) string {
 // diff 干净），指纹只在运行时注入。
 var indexHTML = func() []byte {
 	s := strings.ReplaceAll(string(indexHTMLRaw), `src="theme.js"`, `src="theme.js?v=`+fingerprint(themeJS)+`"`)
+	s = strings.ReplaceAll(s, `src="i18n-en.js"`, `src="i18n-en.js?v=`+fingerprint(i18nEnJS)+`"`)
+	s = strings.ReplaceAll(s, `src="i18n.js"`, `src="i18n.js?v=`+fingerprint(i18nJS)+`"`)
 	s = strings.ReplaceAll(s, `src="app.js"`, `src="app.js?v=`+fingerprint(appJS)+`"`)
 	return []byte(s)
 }()
@@ -104,6 +112,24 @@ func (p *Panel) themeScript(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(themeJS)
+}
+
+// i18nEnScript 输出英文翻译表。
+func (p *Panel) i18nEnScript(w http.ResponseWriter, r *http.Request) {
+	setSecurityHeaders(w)
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(i18nEnJS)
+}
+
+// i18nScript 输出运行时英文界面脚本。
+func (p *Panel) i18nScript(w http.ResponseWriter, r *http.Request) {
+	setSecurityHeaders(w)
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(i18nJS)
 }
 
 // appScript 输出前端逻辑（同源脚本，供 CSP script-src 'self' 加载）。
