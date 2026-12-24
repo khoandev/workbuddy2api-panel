@@ -213,6 +213,8 @@ func (p *Pool) applyAccountsLocked(accounts map[string]stateAccount) {
 			paused:                   s.Paused,
 			group:                    s.Group,
 			remark:                   s.Remark,
+			callPriority:             clampCallPriority(s.CallPriority),
+			createdAt:                unixSecondsTime(s.CreatedAt),
 			ruleIDs:                  append([]string(nil), s.ModelRules...),
 			reason:                   s.Reason,
 			disabledAt:               s.DisabledAt,
@@ -414,6 +416,22 @@ func (p *Pool) stateOverviewLocked() stateFile {
 	return sf
 }
 
+// timeToUnixSeconds 把创建时间转成状态文件里的 Unix 秒（零值 → 0，表示未知）。
+func timeToUnixSeconds(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.Unix()
+}
+
+// unixSecondsTime 还原状态文件里的 Unix 秒（<=0 → 零值，由 upsert 首次入池时回填）。
+func unixSecondsTime(sec int64) time.Time {
+	if sec <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(sec, 0)
+}
+
 // stateOf 一个条目的持久化形态（落盘与快照镜像共用）。调用方持 p.mu。
 func stateOf(e *entry, now time.Time) stateAccount {
 	s := stateAccount{
@@ -424,6 +442,8 @@ func stateOf(e *entry, now time.Time) stateAccount {
 		Paused:                   e.paused,
 		Group:                    e.group,
 		Remark:                   e.remark,
+		CallPriority:             e.callPriority,
+		CreatedAt:                timeToUnixSeconds(e.createdAt),
 		SuccessCount:             e.successCount,
 		ErrTotal:                 e.errTotal,
 		LastSuccess:              e.lastSuccess,

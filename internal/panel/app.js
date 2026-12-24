@@ -763,7 +763,7 @@ function renderAccounts(list) {
     const alive = new Set(lastAccountsList.map(s => String(s.uid)));
     for (const u of [...accSel]) if (!alive.has(u)) accSel.delete(u);
   }
-  if (document.activeElement?.matches?.('[data-proxy-uid]')) return;
+  if (document.activeElement?.matches?.('[data-proxy-uid],[data-acc-prio]')) return;
   const tb = $('accBody');
   const total = lastAccountsList.length;
   const globalCnt = lastAccountsList.filter(s => s.realm === 'global').length;
@@ -795,6 +795,19 @@ function renderAccounts(list) {
   if (accStateFilter) {
     filtered = filtered.filter(s => accStateOf(s) === accStateFilter);
   }
+  // 排序只影响展示与导出视图，不改服务端候选顺序；默认按调用优先级（大→小）。
+  // 读取 #accSort 时带空值守卫：单测只抽 renderAccounts 片段，DOM 桩里可能没有该节点。
+  const sortEl = $('accSort');
+  const sortKey = (sortEl && sortEl.value) || 'priority';
+  if (filtered.length > 1) {
+    const nameOf = s => String(s.remark || s.nickname || s.uid || '');
+    filtered = filtered.slice().sort((a, b) => {
+      if (sortKey === 'name') return nameOf(a).localeCompare(nameOf(b), 'zh');
+      if (sortKey === 'credits') return (Number(b.credits) || 0) - (Number(a.credits) || 0);
+      if (sortKey === 'created') return (Number(b.created_at) || 0) - (Number(a.created_at) || 0);
+      return (Number(b.call_priority) || 0) - (Number(a.call_priority) || 0);
+    });
+  }
   lastVisibleAccounts = filtered;
   // 组内批量只在「筛到某一组」时才露出来：全部分组下这几个按钮等于第二个「全部签到」，
   // 白占位还容易点错作用域。
@@ -804,15 +817,15 @@ function renderAccounts(list) {
 
   if (!filtered.length) {
     if (!total) {
-      setHTML(tb, '<tr><td colspan="10"><div class="empty"><div class="big">账号池是空的</div>点击右上角「添加账号」，用浏览器登录一个 WorkBuddy 账号</div></td></tr>');
+      setHTML(tb, '<tr><td colspan="11"><div class="empty"><div class="big">账号池是空的</div>点击右上角「添加账号」，用浏览器登录一个 WorkBuddy 账号</div></td></tr>');
     } else if (accGroupFilter) {
-      setHTML(tb, '<tr><td colspan="10"><div class="empty"><div class="big">分组「' + esc(accGroupFilter) + '」下没有账号</div>在「备注」里给账号填上分组后就会出现在这里</div></td></tr>');
+      setHTML(tb, '<tr><td colspan="11"><div class="empty"><div class="big">分组「' + esc(accGroupFilter) + '」下没有账号</div>在「备注」里给账号填上分组后就会出现在这里</div></td></tr>');
     } else if (accStateFilter) {
-      setHTML(tb, '<tr><td colspan="10"><div class="empty"><div class="big">当前筛选下没有该鉴权状态的账号</div>换个状态或点「全部状态」看看</div></td></tr>');
+      setHTML(tb, '<tr><td colspan="11"><div class="empty"><div class="big">当前筛选下没有该鉴权状态的账号</div>换个状态或点「全部状态」看看</div></td></tr>');
     } else if (accRealmFilter === 'cn') {
-      setHTML(tb, '<tr><td colspan="10"><div class="empty"><div class="big">暂无国内版账号</div>当前账号池内均为国际版账号（共 ' + globalCnt + ' 个）</div></td></tr>');
+      setHTML(tb, '<tr><td colspan="11"><div class="empty"><div class="big">暂无国内版账号</div>当前账号池内均为国际版账号（共 ' + globalCnt + ' 个）</div></td></tr>');
     } else if (accRealmFilter === 'global') {
-      setHTML(tb, '<tr><td colspan="10"><div class="empty"><div class="big">暂无国际版账号</div>当前账号池内均为国内版账号（共 ' + cnCnt + ' 个）</div></td></tr>');
+      setHTML(tb, '<tr><td colspan="11"><div class="empty"><div class="big">暂无国际版账号</div>当前账号池内均为国内版账号（共 ' + cnCnt + ' 个）</div></td></tr>');
     }
     return;
   }
@@ -879,6 +892,14 @@ function renderAccounts(list) {
         '</div>'
       : '';
     const short = s.uid.length > 16 ? s.uid.slice(0, 16) + '…' : s.uid;
+    // 创建时间来自 state.json（Unix 秒）；旧数据未回填时不显示，也不参与排序升序。
+    const createdTs = Number(s.created_at) || 0;
+    const createdTxt = createdTs > 0 ? new Date(createdTs * 1000).toLocaleDateString('zh-CN') : '';
+    const accPrio = Number(s.call_priority) || 0;
+    const prioOpts = [-1, 0, 1, 2, 3, 4, 5].map(n => {
+      const label = n === -1 ? '-1 最低' : n === 5 ? '5 最高' : n === 0 ? '0 默认' : String(n);
+      return '<option value="' + n + '"' + (n === accPrio ? ' selected' : '') + '>' + label + '</option>';
+    }).join('');
     // 企业版不限量：上游 limitNum == -1，网关以 credits_total=-1 透出（见 upstream
     // enterpriseUnlimitedTotal）。此时剩余额度不参与展示，直接标「不限」。
     const unlimited = s.credits_total === -1;
@@ -936,9 +957,10 @@ function renderAccounts(list) {
       '<td class="sel"><input type="checkbox" data-acc-sel="' + esc(s.uid) + '"' +
         (picked ? ' checked' : '') + ' aria-label="选择 ' +
         esc(s.nickname || String(s.uid || '').slice(0, 8)) + '"></td>' +
-      '<td class="who"><div class="nm"><span class="nm-name" title="' + esc(rawWho) + '">' + nameHtml + '</span>' + tags + '</div><div class="id" title="uid: ' + esc(s.uid) + '">' + esc(short) + '</div>' + accountProxyHTML(s.uid) + '</td>' +
+      '<td class="who"><div class="nm"><span class="nm-name" title="' + esc(rawWho) + '">' + nameHtml + '</span>' + tags + '</div><div class="id" title="uid: ' + esc(s.uid) + (createdTxt ? ' · 创建于 ' + esc(createdTxt) : '') + '">' + esc(short) + (createdTxt ? ' · 创建 ' + esc(createdTxt) : '') + '</div>' + accountProxyHTML(s.uid) + '</td>' +
       '<td>' + tag + note + rateLimits + renewNote + '</td>' +
       '<td class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + '</div></td>' +
+      '<td class="prio"><select class="xs" data-acc-prio="' + esc(s.uid) + '" aria-label="调用优先级 ' + esc(s.uid) + '" title="调用优先级：越大越先被调用（-1..5，默认 0）">' + prioOpts + '</select></td>' +
       '<td class="num">' + (s.success_count || 0) + ' <span style="color:var(--ink-3)">/</span> <span style="color:var(--bad)">' + (s.err_total || 0) + '</span></td>' +
       inFlightCell(s) +
       '<td class="num usage-cell" title="' + esc(usageTitle) + '"><span class="usage-line" aria-label="' + esc(usageTitle) + '">' +
@@ -1523,6 +1545,16 @@ if ($('accStateFilter')) {
     accStateFilter = $('accStateFilter').value;
     // 选「全部状态」（空值）= 删键：用户的清除动作必须真的清掉记忆（#193 同口径）。
     prefSet('accState', accStateFilter);
+    renderAccounts(lastAccountsList);
+  };
+}
+if ($('accSort')) {
+  const sortSel = $('accSort');
+  const savedSort = prefGet('accSort');
+  if (savedSort === 'name' || savedSort === 'credits' || savedSort === 'created') sortSel.value = savedSort;
+  sortSel.onchange = () => {
+    // priority 是默认值，不写本地偏好键（与「全部状态」清键同口径）。
+    prefSet('accSort', sortSel.value === 'priority' ? '' : sortSel.value);
     renderAccounts(lastAccountsList);
   };
 }
@@ -7800,16 +7832,26 @@ $('accBody').addEventListener('focusin', ev => {
 });
 $('accBody').addEventListener('change', async ev => {
   const select = ev.target;
-  if (!select.matches('[data-proxy-uid]')) return;
-  const uid = select.dataset.proxyUid, value = select.value;
+  const isPrio = select.matches('[data-acc-prio]');
+  if (!isPrio && !select.matches('[data-proxy-uid]')) return;
+  const dataKey = isPrio ? 'accPrio' : 'proxyUid';
+  const attr = isPrio ? '[data-acc-prio]' : '[data-proxy-uid]';
+  const uid = select.dataset[dataKey], value = select.value;
   const hadFocus = document.activeElement === select;
   select.disabled = true;
   try {
-    const body = value === 'random' || value === 'direct' ? { mode: value }
-      : value.startsWith('region:') ? { mode: 'region', region: value.slice(7) }
-      : { mode: 'fixed', proxy_id: value };
-    await api('accounts/' + encodeURIComponent(uid) + '/proxy', { method: 'PUT', body: JSON.stringify(body) });
-    toast(value.startsWith('region:') ? '已固定到地区代理组' : '账号代理已保存', 'ok');
+    if (isPrio) {
+      await api('accounts/' + encodeURIComponent(uid) + '/priority', {
+        method: 'POST', body: JSON.stringify({ priority: Number(value) }),
+      });
+      toast('调用优先级已设为 ' + value, 'ok');
+    } else {
+      const body = value === 'random' || value === 'direct' ? { mode: value }
+        : value.startsWith('region:') ? { mode: 'region', region: value.slice(7) }
+        : { mode: 'fixed', proxy_id: value };
+      await api('accounts/' + encodeURIComponent(uid) + '/proxy', { method: 'PUT', body: JSON.stringify(body) });
+      toast(value.startsWith('region:') ? '已固定到地区代理组' : '账号代理已保存', 'ok');
+    }
   } catch (e) { toast('保存失败：' + e.message, 'err'); }
   finally {
     select.disabled = false;
@@ -7817,7 +7859,7 @@ $('accBody').addEventListener('change', async ev => {
     if (restoreFocus) select.blur();
     await loadOverview(true);
     if (restoreFocus) {
-      [...$('accBody').querySelectorAll('[data-proxy-uid]')].find(el => el.dataset.proxyUid === uid)?.focus();
+      [...$('accBody').querySelectorAll(attr)].find(el => el.dataset[dataKey] === uid)?.focus();
     }
   }
 });

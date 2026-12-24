@@ -832,22 +832,42 @@ func (p *Pool) Remove(uid string) *auth.Auth {
 	return e.a
 }
 
+// authCreatedAt 取账号首次入池的创建时间：优先用解析凭证时文件 mtime（旧 state
+// 没有 created_at 时回填），运行期新加的号没有源文件则取当前时间。
+func authCreatedAt(a *auth.Auth) time.Time {
+	if a != nil {
+		if m := a.SourceModTime(); !m.IsZero() {
+			return m
+		}
+	}
+	return time.Now()
+}
+
 // upsertLocked 更新或插入单个账号；已存在则只换凭证、保留 credits/cooling 状态。
 // 调用方必须已持有 p.mu；Add 与 SyncToDir 共用此 upsert 逻辑。
 func (p *Pool) upsertLocked(a *auth.Auth) {
 	if e, ok := p.byUID[a.UID]; ok {
 		e.a = a // 保留 credits/cooling 状态
+		if e.createdAt.IsZero() {
+			e.createdAt = authCreatedAt(a)
+		}
 		return
 	}
 	if e, ok := p.parked[a.UID]; ok {
-		// 热重载移出过的号回来了：沿用原条目，人工设的禁用/暂停/分组不因文件挪开一阵就丢。
+		// 热重载移出过的号回来了：沿用原条目，人工设的禁用/暂停/分组/优先级不因文件挪开一阵就丢。
 		delete(p.parked, a.UID)
 		e.a = a
+		if e.createdAt.IsZero() {
+			e.createdAt = authCreatedAt(a)
+		}
 		p.byUID[a.UID] = e
 		p.dirty.Store(true)
 		return
 	}
-	p.byUID[a.UID] = &entry{a: a}
+	// 新条目保持旧约定（Add 本身不置 dirty，首轮 Flush 在干净池上不写盘）；
+	// created_at 随首次状态变更一起落盘，重启时源文件 mtime 仍在也可重算。
+	// 旧 state 缺 created_at 时同样只回填内存，不因 Add/Sync 破坏干净态。
+	p.byUID[a.UID] = &entry{a: a, createdAt: authCreatedAt(a)}
 }
 
 // maxParked 暂存条目上限：外部脚本反复轮换大批账号时不让内存无界增长；满了就不再暂存（照旧删）。

@@ -211,6 +211,41 @@ func (p *Pool) SetGroup(uid, group string) bool {
 	return true
 }
 
+// 账号调用优先级范围：-1..5，默认 0，越大越先被调用。
+const (
+	MinCallPriority = -1
+	MaxCallPriority = 5
+)
+
+// clampCallPriority 把优先级夹到合法范围（state.json 手改/旧数据兜底）。
+func clampCallPriority(v int) int {
+	if v < MinCallPriority {
+		return MinCallPriority
+	}
+	if v > MaxCallPriority {
+		return MaxCallPriority
+	}
+	return v
+}
+
+// SetCallPriority 设置账号调用优先级（-1..5，越大越先被调用；越界夹到边界）。
+// 落 state.json，跨浏览器保留；返回 false 表示账号不存在。
+func (p *Pool) SetCallPriority(uid string, priority int) bool {
+	priority = clampCallPriority(priority)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return false
+	}
+	if e.callPriority == priority {
+		return true
+	}
+	e.callPriority = priority
+	p.dirty.Store(true)
+	return true
+}
+
 // SetRemark 设置账号备注（空串 = 清除，幂等）。与 SetGroup 同形：纯管理维度，
 // 不参与选号 / 计费 / 鉴权；落 state.json，跨浏览器保留。
 // 返回 false 表示账号不存在。
@@ -803,10 +838,35 @@ func (p *Pool) modelFreeOf(e *entry, model string) bool {
 func (p *Pool) priorityOf(uid string) int  { return p.accountPriority[uid] }
 func (p *Pool) shareOf(uid string) float64 { return p.accountShare[uid] }
 
-// prioritizeLocked 按账号优先级收窄候选（issue #62）：取候选里最小的优先级值（>0），
-// 只留该层；无任何候选配置优先级时原样返回（零配置零影响）。调用方须持锁。
-// 收窄后候选必非空（best 来自某个候选本身）。
+// prioritizeLocked 按账号优先级收窄候选：先按面板可编辑 callPriority（-1..5，
+// 大 = 先调用）取候选里的最高层，再沿用 config account_priority（issue #62，取候选里
+// 最小正值层，仅作为同层内兼容回退）。两层都无收窄时原样返回（零配置零影响）。
+// 调用方须持锁。收窄后候选必非空（best 来自某个候选本身）。
 func (p *Pool) prioritizeLocked(cands []*entry) []*entry {
+	if len(cands) > 1 {
+		top := cands[0].callPriority
+		for _, e := range cands[1:] {
+			if e.callPriority > top {
+				top = e.callPriority
+			}
+		}
+		all := true
+		for _, e := range cands {
+			if e.callPriority != top {
+				all = false
+				break
+			}
+		}
+		if !all {
+			out := make([]*entry, 0, len(cands))
+			for _, e := range cands {
+				if e.callPriority == top {
+					out = append(out, e)
+				}
+			}
+			cands = out
+		}
+	}
 	best := 0
 	for _, e := range cands {
 		if pr := p.priorityOf(e.a.UID); pr > 0 && (best == 0 || pr < best) {
@@ -1011,7 +1071,9 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		// 原地扣减共享底层数组（数据竞争）。
 		CreditsExpiryBuckets: append([]ExpiryBucket(nil), e.expiryBuckets...),
 		Priority:             p.priorityOf(uid),
+		CallPriority:         e.callPriority,
 		Share:                p.shareOf(uid),
+		CreatedAt:            timeToUnixSeconds(e.createdAt),
 		Cooling:              now.Before(e.until) || now.Before(e.breakerUntil),
 		SessionDeadFails:     e.sessionDeadFails,
 		RenewDead:            e.renewDead,

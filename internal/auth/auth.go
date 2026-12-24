@@ -55,6 +55,18 @@ type Auth struct {
 	wbSealed        map[string]bool
 	wbDoc           map[string]any
 	expiresAtMillis bool
+
+	// sourceModTime 解析时 auth 文件的修改时间（LoadDirReport 从 storage.Stat 填入）。
+	// 池层在旧 state.json 没有 created_at 时用它补初始创建时间；其他构造路径为零值。
+	sourceModTime time.Time
+}
+
+// SourceModTime 返回解析该凭证时 auth 文件的修改时间（未知时为零值）。
+func (a *Auth) SourceModTime() time.Time {
+	if a == nil {
+		return time.Time{}
+	}
+	return a.sourceModTime
 }
 
 // Lock 供同进程内其他包（upstream.RefreshToken）在改写 Auth 字段期间加锁。
@@ -703,8 +715,12 @@ func LoadDirReport(dir string) (LoadReport, error) {
 		return items[i].mod.Before(items[j].mod)
 	})
 	files := make([]string, 0, len(items))
+	mods := make(map[string]time.Time, len(items))
 	for _, it := range items {
 		files = append(files, it.path)
+		if !it.mod.IsZero() {
+			mods[it.path] = it.mod
+		}
 	}
 	// seenUID 重复 UID 检测：同一个号的**个人版与企业版 uid 完全相同**（企业版只是
 	// type→ultimate + 多一个 enterpriseId，实测如此），两份凭证在池里只有一个槽位，
@@ -733,6 +749,9 @@ func LoadDirReport(dir string) (LoadReport, error) {
 			continue
 		}
 		a.FilePath = f
+		if mod, ok := mods[f]; ok {
+			a.sourceModTime = mod
+		}
 		if prev, ok := seenUID[a.UID]; ok {
 			log.Printf("WARN: uid %s 在 %s（enterpriseId=%q）与 %s（enterpriseId=%q）重复 —— "+
 				"同一账号的个人版/企业版 uid 相同，池里只保留后载入的一份；不用的那份删掉",

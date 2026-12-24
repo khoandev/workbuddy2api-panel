@@ -143,8 +143,13 @@ type Status struct {
 	CreditsExpiryBuckets []ExpiryBucket `json:"credits_expiry_buckets,omitempty"`
 	// Priority / Share 账号级路由偏好（issue #62，config 里的 account_priority /
 	// account_share），0 = 未配置。透出来是为了让配置能自证生效：uid 打错时这里恒 0。
-	Priority      int       `json:"priority,omitempty"`
-	Share         float64   `json:"share,omitempty"`
+	// Priority 沿用 config account_priority（issue #62，小 = 先消耗）；CallPriority 是
+	// 面板账号池可编辑的优先级（-1..5，大 = 先调用，0 = 默认，持久化在 state.json）。
+	Priority     int     `json:"priority,omitempty"`
+	CallPriority int     `json:"call_priority"`
+	Share        float64 `json:"share,omitempty"`
+	// CreatedAt 账号首次入池的 Unix 秒（面板按创建时间排序）；0 = 旧数据未知。
+	CreatedAt     int64     `json:"created_at,omitempty"`
 	Cooling       bool      `json:"cooling"`
 	CoolKind      string    `json:"cool_kind,omitempty"`
 	CoolRemaining int64     `json:"cool_remaining_sec,omitempty"`
@@ -331,7 +336,12 @@ type entry struct {
 	// remark 帐号备注（面板手填，纯管理维度：不参与选号 / 计费 / 鉴权）。
 	// 落 state.json，跨浏览器保留；空 = 无备注。
 	remark string
-	reason string
+	// callPriority 面板可编辑的调用优先级（-1..5，大 = 先调用，0 = 默认）。
+	// 持久化在 state.json；select 时按最高优先级层收窄候选（硬语义）。
+	callPriority int
+	// createdAt 首次入池时间（持久化为 Unix 秒）；旧 state 缺省时用 auth 文件 mtime 回填。
+	createdAt time.Time
+	reason    string
 	// 模型规则（面板「模型规则」页）：一批模型的黑/白名单，挂到账号上即刻影响选号。
 	// ruleIDs 是持久化的引用（落 state.json）；*Deny/*Allow 是 recomputeRulesLocked
 	// 从规则本体展开的运行态集合，读时无需再查规则表。
@@ -660,6 +670,8 @@ type stateAccount struct {
 	Paused           bool    `json:"paused,omitempty"`
 	Group            string  `json:"group,omitempty"`
 	Remark           string  `json:"remark,omitempty"`
+	CallPriority     int     `json:"call_priority,omitempty"`
+	CreatedAt        int64   `json:"created_at,omitempty"`
 	// ModelRules 该账号挂的模型规则 id（持久化；规则本体在 stateFile.ModelRules）。
 	ModelRules   []string  `json:"model_rules,omitempty"`
 	Reason       string    `json:"reason,omitempty"`

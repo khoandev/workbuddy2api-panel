@@ -396,6 +396,8 @@ func (p *Panel) routes() {
 	// 账号分组标签（issue #159）：纯管理维度，落 state.json，供面板按组筛选与组内批量。
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/group", p.accountGroup)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/remark", p.accountRemark)
+	// 账号调用优先级（-1..5，大 = 先调用）：持久化在 state.json，并参与选号收窄。
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/priority", p.accountPriority)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/checkin", p.accountCheckin)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/balance", p.accountBalance)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/remove", p.accountRemove)
@@ -1550,6 +1552,36 @@ func (p *Panel) accountRemark(w http.ResponseWriter, r *http.Request) {
 		remark = st.Remark
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "remark": remark})
+}
+
+// accountPriority 设置账号调用优先级（body: {"priority": -1..5}，大 = 先调用）。
+// 越界值直接 400（不做静默截断：前端传错要能发现）；落 state.json。
+func (p *Panel) accountPriority(w http.ResponseWriter, r *http.Request) {
+	uid := r.PathValue("uid")
+	var req struct {
+		Priority *int `json:"priority"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if req.Priority == nil {
+		writeErr(w, http.StatusBadRequest, "priority is required")
+		return
+	}
+	if *req.Priority < pool.MinCallPriority || *req.Priority > pool.MaxCallPriority {
+		writeErr(w, http.StatusBadRequest, "priority must be between -1 and 5")
+		return
+	}
+	if !p.cfg.Pool.SetCallPriority(uid, *req.Priority) {
+		writeErr(w, http.StatusNotFound, "account not found")
+		return
+	}
+	priority := 0
+	if st, ok := p.cfg.Pool.Status(uid); ok {
+		priority = st.CallPriority
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "priority": priority})
 }
 
 // accountCheckin 单号签到：DailyCheckin + 余额查询解冻（已签到等业务错误不阻塞余额刷新），

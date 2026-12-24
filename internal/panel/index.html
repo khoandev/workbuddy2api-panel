@@ -525,6 +525,7 @@ label.fld > .hint { display: block; font-size: 11.5px; color: var(--ink-3); marg
 .acc tbody tr.off .mark i { background: var(--bad); }
 .acc.md .mark { display: none; }
 .acc .c-acts { width: 1px; white-space: nowrap; }
+.acc .prio { width: 1px; white-space: nowrap; }
 /* 账号池多选列与选择条：只限账号池这张表——table.acc 还被模型规则 / 模型限制 / 代理表复用。
    .sel-bar 平时带 hidden，而 display:flex 会盖掉 UA 的 display:none，所以显式再关一次。 */
 #view-accounts .acc .sel { width: 30px; min-width: 30px; padding: 0 0 0 12px; text-align: center; }
@@ -1622,6 +1623,13 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           <!-- 鉴权状态筛选（issue #338）：取值是服务端 auth_state 枚举，与 /healthz 的
                reauth_required 同一判据——「6 个待重登」得能一键筛出是哪 6 个。 -->
           <select id="accStateFilter" class="xs" aria-label="按鉴权状态筛选"><option value="">全部状态</option></select>
+          <!-- 账号池排序：默认按调用优先级（高→低）；名称 / 积分 / 创建时间可切，选择记在本机。 -->
+          <select id="accSort" class="xs" aria-label="账号排序">
+            <option value="priority">排序：优先级（高→低）</option>
+            <option value="name">排序：名称</option>
+            <option value="credits">排序：积分（高→低）</option>
+            <option value="created">排序：创建时间（新→旧）</option>
+          </select>
           <span id="accGroupActions" hidden>
             <button class="xs" type="button" data-gact="checkin">组内签到</button>
             <button class="xs" type="button" data-gact="pause">组内暂停选号</button>
@@ -1650,7 +1658,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           <thead><tr>
             <th class="mark" aria-hidden="true"></th>
             <th class="sel"><input type="checkbox" id="accSelAll" aria-label="全选当前视图"></th>
-            <th>账号</th><th>状态</th><th>积分</th>
+            <th>账号</th><th>状态</th><th>积分</th><th>优先级</th>
             <th>成功 / 失败</th><th>在途</th><th>用量</th><th>最近成功</th><th class="c-acts"></th>
           </tr></thead>
           <tbody id="accBody"></tbody>
