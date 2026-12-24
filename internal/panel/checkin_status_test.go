@@ -1,0 +1,176 @@
+package panel
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
+	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
+)
+
+// checkinStatusFake serves checkin-activity-status per X-User-Id.
+type checkinStatusFake struct {
+	calls   atomic.Int32
+	failUID string
+}
+
+func (f *checkinStatusFake) handler(w http.ResponseWriter, r *http.Request) {
+	if !strings.HasSuffix(r.URL.Path, "/checkin-activity-status") {
+		http.NotFound(w, r)
+		return
+	}
+	f.calls.Add(1)
+	uid := r.Header.Get("X-User-Id")
+	if f.failUID != "" && uid == f.failUID {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"code":401,"msg":"token expired"}`))
+		return
+	}
+	if uid == "global-1" {
+		_, _ = w.Write([]byte(`{"code":0,"msg":"OK","data":{"active":true,"today_checked_in":false,` +
+			`"streak_days":0,"daily_credit":50,"today_credit":0,"checkin_dates":[],` +
+			`"week_checkin_days":0,"total_credits":0,"end_time":"2026-12-31 23:59:59"}}`))
+		return
+	}
+	_, _ = w.Write([]byte(`{"code":0,"msg":"OK","data":{"active":true,"today_checked_in":true,` +
+		`"streak_days":3,"daily_credit":100,"today_credit":100,"checkin_dates":["2026-12-24","2026-12-23"],` +
+		`"week_checkin_days":2,"total_credits":300,"end_time":"2026-12-31 23:59:59"}}`))
+}
+
+func newCheckinStatusPanel(t *testing.T, f *checkinStatusFake) *Panel {
+	t.Helper()
+	useRealmForTest(t)
+	srv := httptest.NewServer(http.HandlerFunc(f.handler))
+	t.Cleanup(srv.Close)
+
+	up := upstream.New()
+	up.HTTP = srv.Client()
+	up.ChatBaseCN, up.BillingBaseCN = srv.URL, srv.URL
+	up.ChatBaseGlobal, up.BillingBaseGlobal = srv.URL, srv.URL
+
+	p := pool.New("")
+	p.Add(testRealmAuth(t, "cn-1", "cn"))
+	p.Add(testRealmAuth(t, "global-1", "global"))
+	return New(Config{Pool: p, Upstream: up})
+}
+
+func getCheckinStatusJSON(t *testing.T, p *Panel, url string) map[string]any {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, url, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%s status=%d body=%s", url, rec.Code, rec.Body.String())
+	}
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func checkinRowOf(out map[string]any, uid string) map[string]any {
+	accts, _ := out["accounts"].([]any)
+	for _, a := range accts {
+		if m := a.(map[string]any); m["uid"] == uid {
+			return m
+		}
+	}
+	return nil
+}
+
+func TestTasksCheckinStatusIncludesGlobalAndHistory(t *testing.T) {
+	var f checkinStatusFake
+	p := newCheckinStatusPanel(t, &f)
+
+	out := getCheckinStatusJSON(t, p, "/panel/api/tasks/checkin")
+	accts, _ := out["accounts"].([]any)
+	if len(accts) != 2 {
+		t.Fatalf("accounts=%d want 2 (CN + global)", len(accts))
+	}
+	cn := checkinRowOf(out, "cn-1")
+	if cn == nil || cn["realm"] != "cn" || cn["today_checked_in"] != true ||
+		cn["streak_days"].(float64) != 3 || cn["daily_credit"].(float64) != 100 ||
+		cn["week_checkin_days"].(float64) != 2 || cn["total_credits"].(float64) != 300 {
+		t.Fatalf("cn row mismatch: %+v", cn)
+	}
+	dates, _ := cn["checkin_dates"].([]any)
+	if len(dates) != 2 || dates[0] != "2026-12-24" || dates[1] != "2026-12-23" {
+		t.Fatalf("checkin_dates mismatch: %+v", cn["checkin_dates"])
+	}
+	global := checkinRowOf(out, "global-1")
+	if global == nil || global["realm"] != "global" || global["active"] != true ||
+		global["today_checked_in"] != false || global["daily_credit"].(float64) != 50 {
+		t.Fatalf("global row mismatch: %+v", global)
+	}
+	if f.calls.Load() != 2 {
+		t.Fatalf("upstream calls=%d want 2", f.calls.Load())
+	}
+}
+
+func TestTasksCheckinStatusCacheAndFreshFloor(t *testing.T) {
+	var f checkinStatusFake
+	p := newCheckinStatusPanel(t, &f)
+
+	getCheckinStatusJSON(t, p, "/panel/api/tasks/checkin")
+	if f.calls.Load() != 2 {
+		t.Fatalf("first round calls=%d want 2", f.calls.Load())
+	}
+	out := getCheckinStatusJSON(t, p, "/panel/api/tasks/checkin")
+	if out["cached"] != true || f.calls.Load() != 2 {
+		t.Fatalf("TTL should reuse cache: cached=%v calls=%d", out["cached"], f.calls.Load())
+	}
+	// fresh=1 inside the floor must still return the cache.
+	out = getCheckinStatusJSON(t, p, "/panel/api/tasks/checkin?fresh=1")
+	if out["cached"] != true || f.calls.Load() != 2 {
+		t.Fatalf("fresh inside floor should reuse cache: cached=%v calls=%d", out["cached"], f.calls.Load())
+	}
+
+	old := checkinStatusFreshFloor
+	checkinStatusFreshFloor = 0
+	t.Cleanup(func() { checkinStatusFreshFloor = old })
+	out = getCheckinStatusJSON(t, p, "/panel/api/tasks/checkin?fresh=1")
+	if out["cached"] != false || f.calls.Load() != 4 {
+		t.Fatalf("fresh past floor should query upstream: cached=%v calls=%d", out["cached"], f.calls.Load())
+	}
+}
+
+func TestTasksCheckinStatusIsolatesAccountFailureAndSkipsUnsupported(t *testing.T) {
+	var f checkinStatusFake
+	p := newCheckinStatusPanel(t, &f)
+	f.failUID = "cn-1"
+	// Unsupported account types must not be queried or returned.
+	ent := testRealmAuth(t, "ent-1", "cn")
+	ent.EnterpriseID = "ent"
+	p.cfg.Pool.Add(ent)
+	apiKey := testRealmAuth(t, "key-1", "cn")
+	apiKey.AccessToken = "ck_test_key"
+	p.cfg.Pool.Add(apiKey)
+	p.cfg.Pool.NoteCheckinDone("cn-1")
+
+	out := getCheckinStatusJSON(t, p, "/panel/api/tasks/checkin")
+	accts, _ := out["accounts"].([]any)
+	if len(accts) != 2 {
+		t.Fatalf("accounts=%d want 2 (unsupported skipped)", len(accts))
+	}
+	if checkinRowOf(out, "ent-1") != nil || checkinRowOf(out, "key-1") != nil {
+		t.Fatalf("unsupported accounts should be omitted: %+v", accts)
+	}
+	bad := checkinRowOf(out, "cn-1")
+	if bad == nil || bad["error"] == nil || bad["error"] == "" {
+		t.Fatalf("failed account should carry error: %+v", bad)
+	}
+	if bad["checkin_done"] != true {
+		t.Fatalf("local checkin_done should survive upstream failure: %+v", bad)
+	}
+	good := checkinRowOf(out, "global-1")
+	if good == nil || good["error"] != nil || good["today_checked_in"] != false {
+		t.Fatalf("healthy global account should stay intact: %+v", good)
+	}
+	if f.calls.Load() != 2 {
+		t.Fatalf("unsupported accounts must not hit upstream: calls=%d", f.calls.Load())
+	}
+}

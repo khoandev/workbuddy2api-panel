@@ -30,16 +30,17 @@ const (
 	checkinActivityPathV2 = "/v2/billing/meter/checkin-activity-status"
 )
 
-// CheckinActivity 签到活动状态（只解析调用方要用的字段；数组字段刻意不收）。
+// CheckinActivity 签到活动状态（只解析调用方要用的字段）。
 type CheckinActivity struct {
-	Active          bool   `json:"active"`            // 活动是否生效（false = 已结束/未开始）
-	TodayCheckedIn  bool   `json:"today_checked_in"`  // 今天是否已签到（权威口径）
-	StreakDays      int64  `json:"streak_days"`       // 当前连续签到天数
-	DailyCredit     int64  `json:"daily_credit"`      // 每日签到积分
-	TodayCredit     int64  `json:"today_credit"`      // 今天已到账积分
-	WeekCheckinDays int64  `json:"week_checkin_days"` // 本周已签天数
-	TotalCredits    int64  `json:"total_credits"`     // 活动累计积分
-	EndTime         string `json:"end_time"`          // 活动截止（"2006-01-02 15:04:05"，无时区）
+	Active          bool     `json:"active"`            // 活动是否生效（false = 已结束/未开始）
+	TodayCheckedIn  bool     `json:"today_checked_in"`  // 今天是否已签到（权威口径）
+	StreakDays      int64    `json:"streak_days"`       // 当前连续签到天数
+	DailyCredit     int64    `json:"daily_credit"`      // 每日签到积分
+	TodayCredit     int64    `json:"today_credit"`      // 今天已到账积分
+	WeekCheckinDays int64    `json:"week_checkin_days"` // 本周已签天数
+	TotalCredits    int64    `json:"total_credits"`     // 活动累计积分
+	CheckinDates    []string `json:"checkin_dates"`     // 已签到日期（YYYY-MM-DD；含官方客户端签到）
+	EndTime         string   `json:"end_time"`          // 活动截止（"2006-01-02 15:04:05"，无时区）
 }
 
 // checkinActivityPaths 与 checkinMeterPaths 同口径：global 先无 /v2 前缀、404 再回落；

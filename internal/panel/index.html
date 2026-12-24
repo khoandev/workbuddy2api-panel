@@ -253,7 +253,10 @@ body {
 .qrow .prog { min-width: 0; font-variant-numeric: tabular-nums; color: var(--ink-2); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qrow .st { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .qrow .msg { font-size: 12px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.qgroup header button { flex: none; margin-left: auto; align-self: center; }
+  .qgroup header button { flex: none; margin-left: auto; align-self: center; }
+  .ck-hist { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 18px 6px; font-size: 12px; color: var(--ink-2); }
+  .ck-hist .lbl { color: var(--ink-3); }
+  .ck-date { display: inline-block; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line-soft); font: 10.5px/1.5 var(--mono); color: var(--ink-2); }
 @media (max-width: 640px) {
   .qrow { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name st" "code prog" "msg msg"; gap: 4px 12px; }
   .qrow .code { grid-area: code; }
@@ -1769,6 +1772,21 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           <div class="d">点「立即刷新」拉一次。</div>
         </div>
         <div id="liveList"></div>
+      </div>
+
+      <!-- 每日签到：逐账号展示今日是否已签到、活动是否开启与签到历史（只读，不触发签到）。 -->
+      <div class="box">
+        <header>
+          <h3>每日签到 <span class="hint" id="checkinStatusSummary"></span></h3>
+          <span class="grow"></span>
+          <button class="xs" id="btnCheckinStatusReload" title="查询每个账号的签到活动状态与签到历史（只读，不发起签到）">立即刷新</button>
+        </header>
+        <div class="state" id="checkinStatusNote">读取每个账号今日是否已签到、活动是否开启，以及已签到日期（只读，不发起签到）。</div>
+        <div class="tc-empty" id="checkinStatusEmpty" style="display:none">
+          <div class="t">还没有签到状态</div>
+          <div class="d">点「立即刷新」拉一次。</div>
+        </div>
+        <div id="checkinStatusList"></div>
       </div>
 
       <div class="box">

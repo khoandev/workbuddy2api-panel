@@ -3898,6 +3898,7 @@ function liveVisible() { return view === 'taskscenter' && !(typeof document !== 
 function liveTasksTick() {
   if (!liveVisible()) return;
   loadLiveTasks(false);
+  loadCheckinStatus(false);
 }
 let liveVisBound = false;
 function startLiveTasks() {
@@ -3905,11 +3906,12 @@ function startLiveTasks() {
   // 没有 document 的沙箱里求值，顶层绑定会直接 ReferenceError。
   if (!liveVisBound && typeof document !== 'undefined' && document.addEventListener) {
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && view === 'taskscenter') loadLiveTasks(false);
+      if (!document.hidden && view === 'taskscenter') { loadLiveTasks(false); loadCheckinStatus(false); }
     });
     liveVisBound = true;
   }
   loadLiveTasks(false);
+  loadCheckinStatus(false);
   if (liveTimer) clearInterval(liveTimer);
   liveTimer = null;
   if (liveEvery > 0) liveTimer = setInterval(liveTasksTick, liveEvery * 1000);
@@ -3936,6 +3938,106 @@ if ($('liveList')) {
     if (b) openTasks(b.dataset.liveUid);
   });
 }
+
+/* ── 每日签到状态 ─────────────────────────────────────────────────────
+   Read-only GET /panel/api/tasks/checkin (server TTL 60s, fresh=1 for manual
+   refresh). Upstream today_checked_in covers check-ins from the official client
+   as well; local checkin_done covers check-ins issued by this gateway. */
+let checkinStatusLoading = false, checkinStatusRetry = null, checkinStatusLastKey = '';
+function checkinStatusInfo(a) {
+  if (a.error) return { label: '查询失败', cls: 'bad', detail: a.error };
+  if (a.today_checked_in || a.checkin_done) return { label: '今日已签到', cls: 'ok', detail: '今天已完成签到' };
+  if (!a.active) return { label: '活动未开启', cls: 'mute', detail: '签到活动当前未开启或已结束' };
+  return { label: '今日未签到', cls: 'warn', detail: '今天还没有签到' };
+}
+function checkinStatusSummary(accts, d) {
+  if (!accts.length) return '';
+  let checked = 0, unchecked = 0, closed = 0, failed = 0;
+  accts.forEach(a => {
+    const info = checkinStatusInfo(a);
+    if (info.cls === 'ok') checked++;
+    else if (info.cls === 'warn') unchecked++;
+    else if (info.cls === 'mute') closed++;
+    else failed++;
+  });
+  const parts = [accts.length + ' 个账号', checked + ' 已签到'];
+  if (unchecked) parts.push(unchecked + ' 未签到');
+  if (closed) parts.push(closed + ' 未开启');
+  if (failed) parts.push(failed + ' 查询失败');
+  if (d && d.age_sec) parts.push(d.age_sec + ' 秒前');
+  if (d && d.refreshing) parts.push('更新中');
+  return parts.join(' · ');
+}
+function checkinStatusDetails(a) {
+  if (a.error) return '';
+  const parts = [];
+  if (a.streak_days) parts.push('连续 ' + a.streak_days + ' 天');
+  if (a.week_checkin_days) parts.push('本周 ' + a.week_checkin_days + ' 天');
+  if (a.daily_credit) parts.push('每日 ' + a.daily_credit + ' 积分');
+  if (a.today_credit) parts.push('今日 +' + a.today_credit);
+  return parts.join(' · ');
+}
+function renderCheckinStatus(d) {
+  const list = $('checkinStatusList'), empty = $('checkinStatusEmpty'), note = $('checkinStatusNote');
+  const accts = (d && d.accounts) || [];
+  if (note) note.hidden = true;
+  const summary = $('checkinStatusSummary');
+  if (summary) summary.textContent = checkinStatusSummary(accts, d);
+  const key = JSON.stringify(accts);
+  if (key === checkinStatusLastKey && list && list.innerHTML) return;
+  checkinStatusLastKey = key;
+  if (!accts.length) {
+    if (list) list.innerHTML = '';
+    if (empty) {
+      empty.style.display = '';
+      const t = empty.querySelector('.t'), dd = empty.querySelector('.d');
+      if (t) t.textContent = '还没有签到状态';
+      if (dd) dd.textContent = (d && d.refreshing) ? '首轮查询中，稍后自动显示。' : '没有可查询的国内/国际个人账号，或点「立即刷新」拉一次。';
+    }
+    return;
+  }
+  if (empty) empty.style.display = 'none';
+  if (!list) return;
+  list.innerHTML = accts.map(a => {
+    const info = checkinStatusInfo(a);
+    const meta = checkinStatusDetails(a);
+    const dates = (a.checkin_dates || []).slice().sort().reverse();
+    const hist = dates.length
+      ? '<div class="ck-hist"><span class="lbl">签到历史（' + dates.length + ' 天）</span>' +
+        dates.map(x => '<span class="ck-date">' + esc(x) + '</span>').join('') + '</div>'
+      : (a.error ? '' : '<div class="ck-hist"><span class="lbl">签到历史：暂无记录</span></div>');
+    return '<div class="qgroup" title="' + esc(a.error || '') + '"><header>' +
+      '<span class="nm">' + remarkName(a.uid, esc(a.nickname || String(a.uid).slice(0, 8))) + '</span>' +
+      (a.realm === 'global' ? '<span class="realm-tag">国际版</span>' : '') +
+      (meta ? '<span class="cnt">' + esc(meta) + '</span>' : '') +
+      '<span class="grow"></span>' +
+      '<span class="tag ' + info.cls + '" title="' + esc(info.detail) + '">' + esc(info.label) + '</span></header>' +
+      hist + '</div>';
+  }).join('');
+}
+async function loadCheckinStatus(fresh) {
+  if (checkinStatusLoading) return;
+  checkinStatusLoading = true;
+  const btn = $('btnCheckinStatusReload');
+  if (btn) btn.disabled = true;
+  if (checkinStatusRetry) { clearTimeout(checkinStatusRetry); checkinStatusRetry = null; }
+  try {
+    const d = await api('tasks/checkin' + (fresh ? '?fresh=1' : ''));
+    renderCheckinStatus(d);
+    // A slow first round returns refreshing=true with an empty snapshot; retry
+    // shortly instead of waiting a full polling interval.
+    if (d && d.refreshing && liveVisible()) {
+      checkinStatusRetry = setTimeout(() => { checkinStatusRetry = null; if (liveVisible()) loadCheckinStatus(false); }, 8000);
+    }
+  } catch (e) {
+    const note = $('checkinStatusNote');
+    if (note) { note.hidden = false; note.className = 'state err'; note.textContent = '签到状态查询失败：' + e.message; }
+  } finally {
+    checkinStatusLoading = false;
+    if (btn) btn.disabled = false;
+  }
+}
+if ($('btnCheckinStatusReload')) $('btnCheckinStatusReload').onclick = () => loadCheckinStatus(true);
 
 async function loadTasks(silent) {
   if (!taskUID) return;

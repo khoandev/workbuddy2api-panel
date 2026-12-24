@@ -35,6 +35,9 @@ func TestGetCheckinActivityStatusShape(t *testing.T) {
 		st.EndTime != "2026-10-31 23:59:59" {
 		t.Fatalf("解析不符: %+v", st)
 	}
+	if len(st.CheckinDates) != 1 || st.CheckinDates[0] != "2026-10-16" {
+		t.Fatalf("checkin_dates 解析不符: %+v", st.CheckinDates)
+	}
 }
 
 // TestGetCheckinActivityStatusGlobalFallsBack global 先无 /v2 前缀，404 再回落带前缀
