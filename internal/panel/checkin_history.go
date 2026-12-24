@@ -8,8 +8,6 @@ import (
 	"errors"
 	"io/fs"
 	"log"
-	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -75,14 +73,14 @@ func (s *checkinHistoryStore) load() {
 	}
 }
 
-// Apply merges each account's fetched dates into the stored history and fills
-// TotalCheckins / persisted CheckinDates on every row, including error rows
-// (so a failed refresh still shows the known history and cumulative count).
+// Apply records the last successful upstream snapshot per account and restores
+// that snapshot on error rows (so a failed refresh still shows the last known
+// real values). Successful rows keep exactly what upstream returned: no local
+// union of dates. Upstream checkin_dates is scoped to the current activity
+// period and exposes no all-time check-in count, so merging old dates would
+// display history/counts the official app never shows.
 func (s *checkinHistoryStore) Apply(rows []checkinStatusAccount, now time.Time) {
 	if s == nil {
-		for i := range rows {
-			rows[i].TotalCheckins = len(rows[i].CheckinDates)
-		}
 		return
 	}
 	s.mu.Lock()
@@ -97,10 +95,15 @@ func (s *checkinHistoryStore) Apply(rows []checkinStatusAccount, now time.Time) 
 
 		if row.Err != "" {
 			if entry != nil {
+				row.Active = entry.LastActive
+				row.TodayCheckedIn = entry.LastTodayCheckedIn
+				row.StreakDays = entry.LastStreakDays
+				row.DailyCredit = entry.LastDailyCredit
+				row.TodayCredit = entry.LastTodayCredit
+				row.WeekCheckinDays = entry.LastWeekCheckinDays
+				row.TotalCredits = entry.LastTotalCredits
+				row.EndTime = entry.LastEndTime
 				row.CheckinDates = append([]string(nil), entry.Dates...)
-				row.TotalCheckins = len(entry.Dates)
-			} else {
-				row.TotalCheckins = len(row.CheckinDates)
 			}
 			continue
 		}
@@ -109,9 +112,9 @@ func (s *checkinHistoryStore) Apply(rows []checkinStatusAccount, now time.Time) 
 			entry = &checkinHistoryEntry{}
 			s.accounts[row.UID] = entry
 		}
-		merged := mergeCheckinDates(entry.Dates, row.CheckinDates)
-		datesChanged := !equalStrings(entry.Dates, merged)
-		entry.Dates = merged
+		dates := append([]string(nil), row.CheckinDates...)
+		datesChanged := !equalStrings(entry.Dates, dates)
+		entry.Dates = dates
 
 		statusChanged := entry.LastActive != row.Active ||
 			entry.LastTodayCheckedIn != row.TodayCheckedIn ||
@@ -138,8 +141,7 @@ func (s *checkinHistoryStore) Apply(rows []checkinStatusAccount, now time.Time) 
 			dirty = true
 		}
 
-		row.CheckinDates = append([]string(nil), entry.Dates...)
-		row.TotalCheckins = len(entry.Dates)
+		row.CheckinDates = append([]string(nil), dates...)
 	}
 	if dirty {
 		s.saveLocked(now)
@@ -162,27 +164,6 @@ func (s *checkinHistoryStore) saveLocked(now time.Time) {
 	if err := storage.WriteKeep(s.path, raw, 0o600); err != nil {
 		log.Printf("[panel] write checkin history %s failed: %v", storage.DisplayPath(s.path), err)
 	}
-}
-
-// mergeCheckinDates unions old and new dates, dedupes, and sorts newest first.
-func mergeCheckinDates(oldDates, newDates []string) []string {
-	seen := make(map[string]struct{}, len(oldDates)+len(newDates))
-	out := make([]string, 0, len(oldDates)+len(newDates))
-	for _, list := range [][]string{oldDates, newDates} {
-		for _, raw := range list {
-			d := strings.TrimSpace(raw)
-			if d == "" {
-				continue
-			}
-			if _, ok := seen[d]; ok {
-				continue
-			}
-			seen[d] = struct{}{}
-			out = append(out, d)
-		}
-	}
-	sort.Sort(sort.Reverse(sort.StringSlice(out)))
-	return out
 }
 
 func equalStrings(a, b []string) bool {

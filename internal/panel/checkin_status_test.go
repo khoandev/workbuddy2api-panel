@@ -113,16 +113,16 @@ func TestTasksCheckinStatusIncludesGlobalAndHistory(t *testing.T) {
 	if len(dates) != 2 || dates[0] != "2026-12-24" || dates[1] != "2026-12-23" {
 		t.Fatalf("checkin_dates mismatch: %+v", cn["checkin_dates"])
 	}
-	if cn["total_checkins"].(float64) != 2 {
-		t.Fatalf("cn total_checkins=%v want 2", cn["total_checkins"])
+	if _, has := cn["total_checkins"]; has {
+		t.Fatalf("cn row must not invent total_checkins: %+v", cn)
 	}
 	global := checkinRowOf(out, "global-1")
 	if global == nil || global["realm"] != "global" || global["active"] != true ||
 		global["today_checked_in"] != false || global["daily_credit"].(float64) != 50 {
 		t.Fatalf("global row mismatch: %+v", global)
 	}
-	if global["total_checkins"].(float64) != 0 {
-		t.Fatalf("global total_checkins=%v want 0", global["total_checkins"])
+	if global["total_credits"].(float64) != 0 {
+		t.Fatalf("global total_credits=%v want 0", global["total_credits"])
 	}
 	if f.calls.Load() != 2 {
 		t.Fatalf("upstream calls=%d want 2", f.calls.Load())
@@ -199,32 +199,30 @@ func TestTasksCheckinStatusIsolatesAccountFailureAndSkipsUnsupported(t *testing.
 	}
 }
 
-func TestTasksCheckinStatusPersistsAndMergesHistory(t *testing.T) {
+func TestTasksCheckinStatusUsesLastUpstreamSnapshotWithoutMerging(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "checkin-history.json")
 
 	var f1 checkinStatusFake
 	p1 := newCheckinStatusPanelAt(t, &f1, path)
 	out := getCheckinStatusJSON(t, p1, "/panel/api/tasks/checkin")
 	cn := checkinRowOf(out, "cn-1")
-	if cn == nil || cn["total_checkins"].(float64) != 2 {
-		t.Fatalf("first round history=%+v want total_checkins=2", cn)
+	dates, _ := cn["checkin_dates"].([]any)
+	if len(dates) != 2 {
+		t.Fatalf("first round dates=%+v want upstream 2 dates", dates)
 	}
 
-	// New process (same file) sees only one new upstream date; merged history
-	// must retain the old dates and include the new one.
+	// New process (same file) sees one upstream date for the current activity
+	// scope: the row must show exactly that, not union in stale older dates.
 	f2 := checkinStatusFake{cnDates: []string{"2026-12-25"}}
 	p2 := newCheckinStatusPanelAt(t, &f2, path)
 	out = getCheckinStatusJSON(t, p2, "/panel/api/tasks/checkin")
 	cn = checkinRowOf(out, "cn-1")
-	if cn == nil || cn["total_checkins"].(float64) != 3 {
-		t.Fatalf("merged history=%+v want total_checkins=3", cn)
-	}
-	dates, _ := cn["checkin_dates"].([]any)
-	if len(dates) != 3 || dates[0] != "2026-12-25" || dates[1] != "2026-12-24" || dates[2] != "2026-12-23" {
-		t.Fatalf("merged dates mismatch: %+v", dates)
+	dates, _ = cn["checkin_dates"].([]any)
+	if len(dates) != 1 || dates[0] != "2026-12-25" {
+		t.Fatalf("row must expose upstream dates only: %+v", dates)
 	}
 
-	// Upstream failure still returns persisted history/count alongside error.
+	// Upstream failure restores the last successful real snapshot.
 	f3 := checkinStatusFake{failUID: "cn-1"}
 	p3 := newCheckinStatusPanelAt(t, &f3, path)
 	out = getCheckinStatusJSON(t, p3, "/panel/api/tasks/checkin")
@@ -232,11 +230,11 @@ func TestTasksCheckinStatusPersistsAndMergesHistory(t *testing.T) {
 	if cn == nil || cn["error"] == nil || cn["error"] == "" {
 		t.Fatalf("failed refresh should report error: %+v", cn)
 	}
-	if cn["total_checkins"].(float64) != 3 {
-		t.Fatalf("failed refresh lost total_checkins: %+v", cn)
+	if cn["total_credits"].(float64) != 300 || cn["streak_days"].(float64) != 3 {
+		t.Fatalf("failed refresh lost last snapshot: %+v", cn)
 	}
 	dates, _ = cn["checkin_dates"].([]any)
-	if len(dates) != 3 || dates[0] != "2026-12-25" {
-		t.Fatalf("failed refresh lost persisted dates: %+v", cn)
+	if len(dates) != 1 || dates[0] != "2026-12-25" {
+		t.Fatalf("failed refresh lost persisted dates: %+v", dates)
 	}
 }

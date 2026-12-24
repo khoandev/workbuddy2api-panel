@@ -4022,23 +4022,23 @@ function checkinStatusInfo(a) {
   if (!a.active) return { label: '活动未开启', cls: 'mute', detail: '签到活动当前未开启或已结束' };
   return { label: '今日未签到', cls: 'warn', detail: '今天还没有签到' };
 }
-function checkinTotal(a) {
-  const n = Number(a && a.total_checkins);
+function checkinTotalCredits(a) {
+  const n = Number(a && a.total_credits);
   if (Number.isFinite(n) && n >= 0) return n;
-  return ((a && a.checkin_dates) || []).length;
+  return 0;
 }
 function checkinStatusSummary(accts, d) {
   if (!accts.length) return '';
   let checked = 0, unchecked = 0, closed = 0, failed = 0, total = 0;
   accts.forEach(a => {
-    total += checkinTotal(a);
+    total += checkinTotalCredits(a);
     const info = checkinStatusInfo(a);
     if (info.cls === 'ok') checked++;
     else if (info.cls === 'warn') unchecked++;
     else if (info.cls === 'mute') closed++;
     else failed++;
   });
-  const parts = [accts.length + ' 个账号', '累计 ' + total + ' 次', checked + ' 已签到'];
+  const parts = [accts.length + ' 个账号', '累计积分 ' + total, checked + ' 已签到'];
   if (unchecked) parts.push(unchecked + ' 未签到');
   if (closed) parts.push(closed + ' 未开启');
   if (failed) parts.push(failed + ' 查询失败');
@@ -4047,8 +4047,7 @@ function checkinStatusSummary(accts, d) {
   return parts.join(' · ');
 }
 function checkinStatusDetails(a) {
-  const parts = ['累计签到 ' + checkinTotal(a) + ' 次'];
-  if (a.error) return parts.join(' · ');
+  const parts = ['累计积分 ' + checkinTotalCredits(a)];
   if (a.streak_days) parts.push('连续 ' + a.streak_days + ' 天');
   if (a.week_checkin_days) parts.push('本周 ' + a.week_checkin_days + ' 天');
   if (a.daily_credit) parts.push('每日 ' + a.daily_credit + ' 积分');

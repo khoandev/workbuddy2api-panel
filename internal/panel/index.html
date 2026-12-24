@@ -1830,7 +1830,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
 
     </section>
 
-    <!-- 每日签到：独立页面，逐账号展示今日是否已签到、活动是否开启、累计次数与签到历史（只读，不触发签到）。 -->
+    <!-- 每日签到：独立页面，逐账号展示今日是否已签到、活动是否开启、累计积分与签到日期（只读，不触发签到）。 -->
     <section class="view" id="view-checkin" hidden>
       <div class="box">
         <header>
@@ -1839,7 +1839,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           <button class="xs primary" id="btnCheckinStatusAll" title="对今日未签到且活动开启的账号逐个签到（已签到/未开启/查询失败跳过），完成后自动刷新数据">全部签到</button>
           <button class="xs" id="btnCheckinStatusReload" title="查询每个账号的签到活动状态与签到历史（只读，不发起签到）">立即刷新</button>
         </header>
-        <div class="state" id="checkinStatusNote">读取每个账号今日是否已签到、活动是否开启、累计签到次数与已签到日期（只读，不发起签到）。</div>
+        <div class="state" id="checkinStatusNote">读取每个账号今日是否已签到、活动是否开启、活动累计积分与已签到日期（只读，不发起签到）。</div>
         <div class="tc-empty" id="checkinStatusEmpty" style="display:none">
           <div class="t">还没有签到状态</div>
           <div class="d">点「立即刷新」拉一次。</div>

@@ -13,12 +13,12 @@ func TestAppJSCheckinStatusCard(t *testing.T) {
   ctx.api = path => { calls.push(path); return Promise.resolve({age_sec: 5, accounts: [
     {uid: 'cn-1', nickname: 'CN 号', realm: 'cn', active: true, today_checked_in: true,
      streak_days: 3, week_checkin_days: 2, daily_credit: 100, today_credit: 100,
-     checkin_dates: ['2026-12-23', '2026-12-24'], total_checkins: 2},
+     total_credits: 200, checkin_dates: ['2026-12-23', '2026-12-24']},
     {uid: 'global-1', nickname: 'Global 号', realm: 'global', active: true, today_checked_in: false,
-     daily_credit: 50, checkin_dates: []},
+     daily_credit: 50, total_credits: 50, checkin_dates: []},
     {uid: 'closed-1', nickname: 'Closed', realm: 'cn', active: false, today_checked_in: false},
-    {uid: 'bad-1', nickname: 'Bad', realm: 'cn', error: 'token expired',
-     checkin_dates: ['2026-12-20', '2026-12-19'], total_checkins: 4},
+    {uid: 'bad-1', nickname: 'Bad', realm: 'cn', error: 'token expired', total_credits: 400,
+     checkin_dates: ['2026-12-20', '2026-12-19']},
   ]}); };
   vm.runInContext("view = 'checkin'", ctx);
   vm.runInContext('loadCheckinStatus(true)', ctx); await flush();
@@ -32,11 +32,12 @@ func TestAppJSCheckinStatusCard(t *testing.T) {
   assert(html.includes('国际版'), html);
   assert(html.indexOf('2026-12-24') < html.indexOf('2026-12-23'), 'dates must sort newest first: ' + html);
   assert(html.includes('连续 3 天'), html);
-  assert(html.includes('累计签到 2 次'), html);
-  assert(html.includes('累计签到 4 次'), 'error row should still show persisted total: ' + html);
+  assert(html.includes('累计积分 200'), html);
+  assert(html.includes('累计积分 400'), 'error row should still show persisted snapshot: ' + html);
+  assert(!html.includes('累计签到'), 'must not invent cumulative check-in count: ' + html);
   const summary = nodes.get('checkinStatusSummary').textContent;
   assert(summary.includes('4 个账号'), summary);
-  assert(summary.includes('累计 6 次'), summary);
+  assert(summary.includes('累计积分 650'), summary);
   assert(summary.includes('1 已签到') && summary.includes('1 未签到') && summary.includes('1 未开启') && summary.includes('1 查询失败'), summary);
   assert.strictEqual(nodes.get('checkinStatusEmpty').style.display, 'none');
 `)
