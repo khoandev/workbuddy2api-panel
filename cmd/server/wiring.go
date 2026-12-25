@@ -26,7 +26,8 @@ import (
 // （AvailableUIDsForModel），老调用（无前缀模型名）语义零改动。
 //
 // 返回列表可能对快过期账号重复同一 UID，作为虚拟实例权重；会话哈希分配无需感知
-// 权重细节，已有绑定的快路径仍直接返回原账号，不做迁移。
+// 权重细节。列表会按最高调用优先级层收窄：低优先级账号不再属于可用集合，已有绑定
+// 在下一次解析时走慢路径迁移到高优先级账号（高优先级层不可用后才回落低层）。
 func realmAwareAvailableForModel(p *pool.Pool) func(model string) []string {
 	return func(model string) []string {
 		realm, bare := server.ResolveModel(model)

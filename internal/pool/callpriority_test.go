@@ -40,6 +40,54 @@ func TestCallPriorityHardLayer(t *testing.T) {
 	}
 }
 
+// TestCallPriorityStickyAvailableSets：会话粘性可用集合（AvailableUIDs 系与
+// WeightedAvailableUIDsForModelRealm）也必须按最高优先级层收窄，否则已绑定会话
+// 会一直走低优先级号，高优先级号空闲也不接单。高层不可用后自动让位下一层。
+func TestCallPriorityStickyAvailableSets(t *testing.T) {
+	p := mkPool(3, 100000, 10, 10)
+	p.SetCallPriority("u1", 5)
+	p.SetCallPriority("u2", 3)
+	assertUIDs := func(name string, got []string, want string) {
+		t.Helper()
+		if len(got) != 1 || got[0] != want {
+			t.Fatalf("%s 应收窄到最高优先级账号 %s，实际 %v", name, want, got)
+		}
+	}
+	assertUIDs("AvailableUIDs", p.AvailableUIDs(), "u1")
+	assertUIDs("AvailableUIDsForModel", p.AvailableUIDsForModel("glm-5.2"), "u1")
+	assertUIDs("AvailableUIDsForModelRealm", p.AvailableUIDsForModelRealm("glm-5.2", ""), "u1")
+	assertUIDs("WeightedAvailableUIDsForModelRealm", p.WeightedAvailableUIDsForModelRealm("glm-5.2", ""), "u1")
+	p.Cooldown("u1", CoolSoft, time.Hour, "test")
+	assertUIDs("AvailableUIDs after high cooldown", p.AvailableUIDs(), "u2")
+	p.Cooldown("u2", CoolSoft, time.Hour, "test")
+	assertUIDs("AvailableUIDsForModelRealm fallback", p.AvailableUIDsForModelRealm("glm-5.2", ""), "u0")
+}
+
+// TestCallPriorityBeatsExpiringFirst：到期积分硬路由不得抢走高优先级层的流量；
+// 高优先级层不可用后才轮到到期账号。
+func TestCallPriorityBeatsExpiringFirst(t *testing.T) {
+	withNoPickGap(t)
+	_, at, _, tomorrowAt := todayBucketsOrSkip(t)
+	p := New("")
+	for _, uid := range []string{"low", "high"} {
+		p.Add(&auth.Auth{UID: uid})
+	}
+	p.SetCreditsSnapshot("low", todaySnapshot(100, 50, at, 50, tomorrowAt))
+	p.SetCreditsSnapshot("high", todaySnapshot(1000, 0, time.Time{}, 1000, tomorrowAt))
+	p.SetCallPriority("low", -1)
+	p.SetCallPriority("high", 5)
+	p.SetExpiringTodayFirst(true)
+	for i := range 5 {
+		if got := p.Pick(); got == nil || got.UID != "high" {
+			t.Fatalf("第 %d 次应走最高优先级 high（即使 low 今日到期），得到 %v", i+1, got)
+		}
+	}
+	p.Cooldown("high", CoolSoft, time.Hour, "test")
+	if got := p.Pick(); got == nil || got.UID != "low" {
+		t.Fatalf("high 不可用后应交给今日到期的 low，得到 %v", got)
+	}
+}
+
 // TestSetCallPriorityMany：面板多选批量设置一次锁内完成，未知 uid 跳过并返回命中数，
 // 批量结果也落 state.json。
 func TestSetCallPriorityMany(t *testing.T) {

@@ -79,11 +79,37 @@ func (p *Pool) RealmAuths(realm string, limit int) []*auth.Auth {
 	return out
 }
 
+// stickyAvailableEntriesLocked 返回会话粘性可用的账号：先按 realm/model 过滤可用性
+// （与粘性命中路径 PickByUIDForModel 同口径：selectable + 积分保底），再收窄到最高
+// 调用优先级层（callPriority 大 = 先调用；legacy account_priority 层内回退），
+// 与 pickCost 的 prioritizeLocked 同一硬语义。粘性路由必须遵守优先级，否则已绑定
+// 的会话会一直钉在低优先级号上，高优先级号空转。
+// 调用方须持 p.mu。
+func (p *Pool) stickyAvailableEntriesLocked(model, realm string, now time.Time) []*entry {
+	entries := make([]*entry, 0, len(p.byUID))
+	for _, e := range p.byUID {
+		if realm != "" && e.a.Realm() != realm {
+			continue
+		}
+		if !p.selectable(e, now, model, true) {
+			continue
+		}
+		if p.floorBlockedForRealmModel(e, model, realm, now) {
+			continue
+		}
+		entries = append(entries, e)
+	}
+	entries = p.prioritizeLocked(entries)
+	sort.Slice(entries, func(i, j int) bool { return entries[i].a.UID < entries[j].a.UID })
+	return entries
+}
+
 // WeightedAvailableUIDsForModelRealm 返回带虚拟实例权重的可用账号列表。
 //
 // 普通账号出现 1 次；有效快过期账号出现 expiringVirtualSlots 次。调用方继续按
 // 原有序列表哈希，即可让新会话对快过期账号形成温和偏好。重复项按 UID 排序后
-// 展开，保证同一账号拓扑下不同进程得到一致列表。
+// 展开，保证同一账号拓扑下不同进程得到一致列表。候选先收窄到最高优先级层
+// （见 stickyAvailableEntriesLocked）。
 //
 // 该方法是现有 AvailableUIDsForModelRealm 的增量入口，不改变旧方法语义，也不
 // 修改配置、状态或 Redis schema。prefer_expiring=false 时退化为逐账号一次。
@@ -91,31 +117,17 @@ func (p *Pool) WeightedAvailableUIDsForModelRealm(model, realm string) []string 
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	now := time.Now()
-	uids := make([]string, 0, len(p.byUID))
-	for uid, e := range p.byUID {
-		if realm != "" && e.a.Realm() != realm {
-			continue
-		}
-		if !e.healthyForModel(now, model) {
-			continue
-		}
-		if p.inFlightFull(e) {
-			continue
-		}
-		uids = append(uids, uid)
-	}
-	sort.Strings(uids)
-
-	out := make([]string, 0, len(uids))
-	for _, uid := range uids {
+	entries := p.stickyAvailableEntriesLocked(model, realm, now)
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
 		slots := 1
 		if p.preferExpiring {
-			if u := p.expiringUrgency(p.byUID[uid], now); u > 1 {
+			if u := p.expiringUrgency(e, now); u > 1 {
 				slots = int(math.Round(u))
 			}
 		}
 		for i := 0; i < slots; i++ {
-			out = append(out, uid)
+			out = append(out, e.a.UID)
 		}
 	}
 	return out
@@ -123,23 +135,14 @@ func (p *Pool) WeightedAvailableUIDsForModelRealm(model, realm string) []string 
 
 // AvailableUIDsForModelRealm 同 AvailableUIDsForModel，但仅返回 Realm()==realm 的账号
 // （6004 模型豁免照常生效）。realm=="" 退化为 AvailableUIDsForModel。
+// 与粘性可用集合同口径：收窄到最高调用优先级层。
 func (p *Pool) AvailableUIDsForModelRealm(model, realm string) []string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	now := time.Now()
-	uids := make([]string, 0, len(p.byUID))
-	for uid, e := range p.byUID {
-		if realm != "" && e.a.Realm() != realm {
-			continue
-		}
-		if !e.healthyForModel(now, model) {
-			continue
-		}
-		if p.inFlightFull(e) {
-			continue
-		}
-		uids = append(uids, uid)
+	entries := p.stickyAvailableEntriesLocked(model, realm, time.Now())
+	uids := make([]string, 0, len(entries))
+	for _, e := range entries {
+		uids = append(uids, e.a.UID)
 	}
-	sort.Strings(uids)
 	return uids
 }

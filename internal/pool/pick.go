@@ -111,6 +111,33 @@ func (p *Pool) pickCost(tried map[string]bool, reqModel, realm string, cost floa
 		}
 		cands = append(cands, e)
 	}
+	// 账号优先级是硬语义：先压过所有自动启发式（包括到期积分硬路由），高优先级层
+	// 有可用号时低优先级层不得接单。到期候选与常规候选的可用口径不同（前者允许
+	// 烧穿保底），故在两者并集上取最高优先级层，再分别过滤。
+	if expiringDays > 0 && len(expiringCands) > 0 {
+		all := make([]*entry, 0, len(cands)+len(expiringCands))
+		all = append(all, cands...)
+		all = append(all, expiringCands...)
+		top := p.prioritizeLocked(all)
+		topSet := make(map[*entry]struct{}, len(top))
+		for _, e := range top {
+			topSet[e] = struct{}{}
+		}
+		kept := cands[:0]
+		for _, e := range cands {
+			if _, ok := topSet[e]; ok {
+				kept = append(kept, e)
+			}
+		}
+		cands = kept
+		keptExp := expiringCands[:0]
+		for _, e := range expiringCands {
+			if _, ok := topSet[e]; ok {
+				keptExp = append(keptExp, e)
+			}
+		}
+		expiringCands = keptExp
+	}
 	// 到期积分优先清仓（硬路由）：只要窗口内存在到期且可选的候选，就把请求压到
 	// 最早到期的一个号上；该号窗口桶扣完后自动切下一个窗口内到期号，全池窗口内桶都
 	// 烧完（expiringCands 为空）才回到既有加权/策略路径。
